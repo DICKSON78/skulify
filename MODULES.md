@@ -248,7 +248,7 @@ Admins and registrars own planning and result actions; teachers may upload marks
 | `/test/:token` | `TakeTest.tsx` | Public student test page: teacher code + registration number, timed questions, submission |
 | `/parent-letters` | `ResourcePage` | Index/create/edit page for automatically generated guardian letters |
 
-All other resources use the existing MTAI-style index cards/tables and create/edit pages. Custom pages reuse the same navy sidebar, palette, and shared CSS classes; no gradients were introduced.
+All other resources use the existing MTAI-style index cards/tables and create/edit pages. Custom pages reuse the same navy sidebar, palette, and shared CSS classes; no gradients were introduced. Sidebar group names are static section headers; every accessible module link is always visible underneath them, with no collapse state that can hide a module.
 
 ## Automation
 

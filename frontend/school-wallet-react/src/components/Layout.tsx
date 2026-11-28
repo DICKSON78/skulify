@@ -104,7 +104,6 @@ const navGroups: NavGroup[] = [
 
 export default function Layout({ children }: { children: ReactNode }) {
     const [sidebarOpen, setSidebarOpen] = useState(false);
-    const [collapsedGroups, setCollapsedGroups] = useState<Record<number, boolean>>({});
     const [userMenuOpen, setUserMenuOpen] = useState(false);
     const [notificationsOpen, setNotificationsOpen] = useState(false);
     const [now, setNow] = useState(new Date());
@@ -138,22 +137,13 @@ export default function Layout({ children }: { children: ReactNode }) {
     const isActive = (path: string) =>
         location.pathname === path || location.pathname.startsWith(path + '/');
 
-    // Keep the group of the current page open (same behaviour as the MTAI admin portal).
-    useEffect(() => {
-        navGroups.forEach((group, index) => {
-            if (group.items.some((item) => isActive(item.path))) {
-                setCollapsedGroups((prev) => ({ ...prev, [index]: false }));
-            }
-        });
-    }, [location.pathname]);
-
     // Close floating panels on navigation so they never cover the new page.
     useEffect(() => {
         setUserMenuOpen(false);
         setNotificationsOpen(false);
     }, [location.pathname]);
 
-    // Keep the active link in view after navigation, group expansion, or opening the mobile menu.
+    // Keep the active link in view after navigation or opening the mobile menu.
     // If it is already visible we do nothing, so the sidebar never jumps unnecessarily.
     useEffect(() => {
         const frame = requestAnimationFrame(() => {
@@ -176,10 +166,7 @@ export default function Layout({ children }: { children: ReactNode }) {
             });
         });
         return () => cancelAnimationFrame(frame);
-    }, [location.pathname, collapsedGroups, sidebarOpen]);
-
-    const toggleGroup = (index: number) =>
-        setCollapsedGroups((prev) => ({ ...prev, [index]: !prev[index] }));
+    }, [location.pathname, sidebarOpen]);
 
     const currentLabel =
         navGroups.flatMap((group) => group.items).find((item) => isActive(item.path))?.label ||
@@ -212,30 +199,17 @@ export default function Layout({ children }: { children: ReactNode }) {
 
             <nav className="sidebar-nav sidebar-scroll">
                 <div className="space-y-0.5">
-                    {navGroups.map((group, groupIndex) => {
+                    {navGroups.map((group) => {
                         const visibleItems = group.items.filter((item) => can(item.path));
                         if (visibleItems.length === 0) {
                             return null;
                         }
-                        const collapsed = collapsedGroups[groupIndex];
                         return (
                             <div key={group.label}>
-                                <button
-                                    onClick={() => toggleGroup(groupIndex)}
-                                    className="sidebar-group-label"
-                                >
+                                <div className="sidebar-group-label">
                                     <span>{group.label}</span>
-                                    <Icon
-                                        name="CaretRight"
-                                        size={10}
-                                        className={`transition-transform duration-200 ${collapsed ? '' : 'rotate-90'}`}
-                                    />
-                                </button>
-                                <div
-                                    className={`space-y-0.5 overflow-hidden transition-all duration-200 ${
-                                        collapsed ? 'max-h-0 opacity-0' : 'max-h-[500px] opacity-100'
-                                    }`}
-                                >
+                                </div>
+                                <div className="space-y-0.5">
                                     {visibleItems.map((item) => {
                                         const active = isActive(item.path);
                                         return (
