@@ -90,6 +90,14 @@ public class LedgerService {
         if (request.referenceId() == null || request.tenantId() == null) {
             throw invalid("reference and tenant are required");
         }
+        String reversalOf = request.metadata() == null ? null : request.metadata().get("reversalOf");
+        if (reversalOf != null && !reversalOf.isBlank()) {
+            try {
+                UUID.fromString(reversalOf);
+            } catch (IllegalArgumentException exception) {
+                throw invalid("reversalOf must be a ledger entry id");
+            }
+        }
         if (request.postings() == null || request.postings().isEmpty()) {
             throw invalid("at least one posting is required");
         }

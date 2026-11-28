@@ -243,8 +243,12 @@ export const api = {
 };
 
 export const documentsApi = {
-    upload: <T>(form: FormData) =>
-        request<T>('/school-documents/upload', { method: 'POST', body: form }),
+    upload: <T>(form: FormData, key: string = newIdempotencyKey()) =>
+        request<T>('/school-documents/upload', {
+            method: 'POST',
+            headers: { 'Idempotency-Key': key },
+            body: form,
+        }),
     download: async (id: string) => {
         const accessToken = tokenStore.access();
         const response = await fetch(`${BASE}/school-documents/${id}/download`, {
@@ -268,8 +272,13 @@ export const documentsApi = {
     },
 };
 
-const withBody = (method: 'POST' | 'PUT', body: Record<string, unknown>): RequestInit => ({
+const withBody = (
+    method: 'POST' | 'PUT',
+    body: Record<string, unknown>,
+    key?: string,
+): RequestInit => ({
     method,
+    headers: key ? { 'Idempotency-Key': key } : {},
     body: JSON.stringify(body),
 });
 
@@ -597,10 +606,17 @@ export const operationsApi = {
     setCardStatus: <T>(cardId: string, status: string) =>
         request<T>(`/pocket/cards/${cardId}/status`, withBody('POST', { status })),
     cardTransactions: <T>(cardId: string) => request<T>(`/pocket/cards/${cardId}/transactions`),
-    posCharge: <T>(body: Record<string, unknown>) =>
-        request<T>('/store/pos/charge', withBody('POST', body)),
-    refundPurchase: <T>(transactionId: string, reason: string) =>
-        request<T>(`/store/transactions/${transactionId}/refund`, withBody('POST', { reason })),
+    posCharge: <T>(body: Record<string, unknown>, key: string = newIdempotencyKey()) =>
+        request<T>('/store/pos/charge', withBody('POST', body, key)),
+    refundPurchase: <T>(
+        transactionId: string,
+        reason: string,
+        key: string = newIdempotencyKey(),
+    ) =>
+        request<T>(
+            `/store/transactions/${transactionId}/refund`,
+            withBody('POST', { reason }, key),
+        ),
 
     checkoutBook: <T>(body: Record<string, unknown>) =>
         request<T>('/library/loans', withBody('POST', body)),

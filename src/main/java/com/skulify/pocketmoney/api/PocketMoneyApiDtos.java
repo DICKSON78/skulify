@@ -79,6 +79,13 @@ public final class PocketMoneyApiDtos {
     public record IssueCardRequest(UUID studentId, String cardUid) {
     }
 
+    public record ReverseLedgerRequest(UUID entryId, String reason) {
+    }
+
+    /**
+     * {@code uid} and {@code uidLabel} are both masked display labels derived
+     * from the stored SHA-256 hash. They are never the raw sensor identifier.
+     */
     public record CardResponse(
             UUID id,
             UUID studentId,

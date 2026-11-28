@@ -1,5 +1,17 @@
 package org.example.school_wallet.operations;
 
+import com.skulify.pocketmoney.common.PocketMoneyErrorCode;
+import com.skulify.pocketmoney.common.PocketMoneyException;
+import com.skulify.pocketmoney.common.PocketMoneyHashes;
+import com.skulify.pocketmoney.ledger.AccountCode;
+import com.skulify.pocketmoney.ledger.Direction;
+import com.skulify.pocketmoney.ledger.LedgerEntryType;
+import com.skulify.pocketmoney.ledger.LedgerPosting;
+import com.skulify.pocketmoney.ledger.LedgerPostingRequest;
+import com.skulify.pocketmoney.ledger.LedgerResult;
+import com.skulify.pocketmoney.ledger.LedgerService;
+import com.skulify.pocketmoney.wallet.PmWallet;
+import com.skulify.pocketmoney.wallet.WalletRepository;
 import jakarta.persistence.EntityManager;
 import java.math.BigDecimal;
 import java.time.DayOfWeek;
@@ -7,12 +19,17 @@ import java.time.Instant;
 import java.time.LocalDate;
 import java.time.ZoneOffset;
 import java.time.temporal.TemporalAdjusters;
+import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 import org.example.school_wallet.academic.Student;
 import org.example.school_wallet.common.error.Errors;
+import org.example.school_wallet.common.tenant.TenantContext;
+import org.example.school_wallet.security.AuthenticatedUser;
+import org.example.school_wallet.security.CurrentUser;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -28,13 +45,23 @@ import org.springframework.transaction.annotation.Transactional;
 public class PocketMoneyService {
 
     private static final BigDecimal ZERO = BigDecimal.ZERO;
+    private static final String CHARGE_SCOPE = "LEGACY_POS_CHARGE";
+    private static final String REFUND_SCOPE = "LEGACY_POS_REFUND";
 
     private final EntityManager em;
     private final OperationsSupport support;
+    private final WalletRepository wallets;
+    private final LedgerService ledger;
 
-    public PocketMoneyService(EntityManager em, OperationsSupport support) {
+    public PocketMoneyService(
+            EntityManager em,
+            OperationsSupport support,
+            WalletRepository wallets,
+            LedgerService ledger) {
         this.em = em;
         this.support = support;
+        this.wallets = wallets;
+        this.ledger = ledger;
     }
 
     public PocketCard issueCard(Map<String, Object> body) {
@@ -307,7 +334,17 @@ public class PocketMoneyService {
         return balance(cardId);
     }
 
+    /**
+     * Compatibility overload for internal callers that have no HTTP header. Every
+     * call still carries a fresh idempotency key into the ledger, so no write is
+     * unguarded; HTTP callers must supply the key explicitly.
+     */
     public PocketTransaction charge(Map<String, Object> body) {
+        return charge(body, UUID.randomUUID().toString());
+    }
+
+    public PocketTransaction charge(Map<String, Object> body, String idempotencyKey) {
+        requireIdempotencyKey(idempotencyKey);
         String uid = support.text(body.get("cardUid"));
         PocketCard card = uid.isEmpty()
                 ? find(PocketCard.class, support.uuid(body.get("cardId")))
@@ -318,6 +355,26 @@ public class PocketMoneyService {
         if (card.getStatus() != PocketCard.Status.ACTIVE) {
             throw Errors.badRequest("CARD_NOT_ACTIVE", "Card is not active");
         }
+
+        Student student = support.student(card.getStudentId());
+        UUID walletId = deterministicWalletId(student.getId());
+        PmWallet wallet = wallets.findById(walletId)
+                .orElseGet(() -> wallets.findByStudentId(student.getId()).orElse(null));
+        boolean newWallet = wallet == null;
+        UUID tenantId = student.getTenantId() == null ? TenantContext.require() : student.getTenantId();
+        UUID referenceId = PocketMoneyHashes.deterministicId(CHARGE_SCOPE, idempotencyKey);
+        Map<String, String> metadata = chargeMetadata(walletId, body);
+
+        // Replay before re-reading stock, price or spending limits: the stored
+        // result is authoritative once the key has been committed.
+        LedgerPostingRequest replayProbe = new LedgerPostingRequest(
+                idempotencyKey, CHARGE_SCOPE, referenceId, tenantId, actorId(), List.of(), metadata);
+        var replay = ledger.replayIfPresent(replayProbe);
+        if (replay.isPresent()) {
+            return replayedTransaction(
+                    replay.get(), walletId, PocketTransaction.Type.PURCHASE, "Store purchase");
+        }
+
         String providerReference = support.text(body.get("providerReference"));
         if (!providerReference.isEmpty()) {
             PocketTransaction existing = findByProviderReference(providerReference);
@@ -343,7 +400,7 @@ public class PocketMoneyService {
 
         UUID itemId = support.uuid(body.get("storeItemId"));
         StoreItem item = find(StoreItem.class, itemId);
-        if (!item.isActive()) {
+        if (item == null || !item.isActive()) {
             throw Errors.badRequest("ITEM_INACTIVE", "Store item is not active");
         }
         int quantity = support.integer(body.get("quantity"), 1);
@@ -384,24 +441,43 @@ public class PocketMoneyService {
                     spent(card.getId(), startOfWeek(now), category), amount);
         }
 
+        List<LedgerPosting> postings = new ArrayList<>();
+        if (newWallet) {
+            wallet = seedWallet(walletId, tenantId, student, card, balance, postings);
+        } else {
+            topUpToCardBalance(wallet, balance, postings);
+        }
+        long amountShillings = wholeShillings(amount);
+        postings.add(LedgerPosting.walletPosting(
+                walletId, Direction.DEBIT, amountShillings, LedgerEntryType.PURCHASE,
+                AccountCode.SHOP_SETTLEMENT));
+        postings.add(LedgerPosting.clearingPosting(
+                AccountCode.SHOP_SETTLEMENT, Direction.CREDIT, amountShillings,
+                LedgerEntryType.PURCHASE, AccountCode.STUDENT_WALLET));
+
+        LedgerResult result = ledger.post(new LedgerPostingRequest(
+                idempotencyKey, CHARGE_SCOPE, referenceId, tenantId, actorId(), postings, metadata));
+        BigDecimal updated = BigDecimal.valueOf(
+                result.balanceAfterByWallet().getOrDefault(walletId, wallet.getBalance()));
+
         PocketTransaction txn = newTransaction(
                 card,
                 PocketTransaction.Type.PURCHASE,
                 amount,
                 category,
-                balance.subtract(amount),
+                updated,
                 terminalId,
                 item.getId(),
                 quantity,
                 providerReference,
                 "Store purchase: " + item.getName());
+        txn.setReference(movementReference(referenceId));
         em.persist(txn);
-        card.setBalance(balance.subtract(amount));
+        card.setBalance(updated);
         em.merge(card);
         item.setStockQuantity(item.getStockQuantity() - quantity);
         em.merge(item);
 
-        Student student = support.student(card.getStudentId());
         BigDecimal warningLevel = card.getDailyLimit() == null
                 ? ZERO
                 : card.getDailyLimit().multiply(BigDecimal.valueOf(0.2));
@@ -419,30 +495,81 @@ public class PocketMoneyService {
         return txn;
     }
 
+    /** Compatibility overload for internal callers that have no HTTP header. */
     public PocketTransaction refund(UUID transactionId, String reason) {
+        return refund(transactionId, reason, UUID.randomUUID().toString());
+    }
+
+    public PocketTransaction refund(UUID transactionId, String reason, String idempotencyKey) {
+        requireIdempotencyKey(idempotencyKey);
         PocketTransaction original = find(PocketTransaction.class, transactionId);
-        if (original.getType() != PocketTransaction.Type.PURCHASE
+        if (original == null
+                || original.getType() != PocketTransaction.Type.PURCHASE
                 || original.getStatus() != PocketTransaction.Status.POSTED) {
             throw Errors.badRequest("NOT_REFUNDABLE", "Only posted purchases can be refunded");
         }
-        original.setStatus(PocketTransaction.Status.REVERSED);
-        em.merge(original);
-
         PocketCard card = find(PocketCard.class, original.getCardId());
+        if (card == null) {
+            throw Errors.notFound("CARD_NOT_FOUND", "Card not found");
+        }
+        Student student = support.student(original.getStudentId());
+        UUID walletId = deterministicWalletId(student.getId());
+        PmWallet wallet = wallets.findById(walletId)
+                .orElseGet(() -> wallets.findByStudentId(student.getId()).orElse(null));
+        boolean newWallet = wallet == null;
+        UUID tenantId = student.getTenantId() == null ? TenantContext.require() : student.getTenantId();
+        UUID referenceId = PocketMoneyHashes.deterministicId(REFUND_SCOPE, idempotencyKey);
+        Map<String, String> metadata = refundMetadata(walletId, transactionId, reason);
+
+        LedgerPostingRequest replayProbe = new LedgerPostingRequest(
+                idempotencyKey, REFUND_SCOPE, referenceId, tenantId, actorId(), List.of(), metadata);
+        var replay = ledger.replayIfPresent(replayProbe);
+        if (replay.isPresent()) {
+            return replayedTransaction(
+                    replay.get(), walletId, PocketTransaction.Type.REFUND, "Refund");
+        }
+
+        String refundProviderReference = "REFUND-" + transactionId;
+        if (findByProviderReference(refundProviderReference) != null) {
+            throw Errors.conflict("ALREADY_REFUNDED", "This purchase has already been refunded");
+        }
+
+        long amountShillings = wholeShillings(original.getAmount());
         BigDecimal balance = card.getBalance() == null ? ZERO : card.getBalance();
+        List<LedgerPosting> postings = new ArrayList<>();
+        if (newWallet) {
+            wallet = seedWallet(walletId, tenantId, student, card, balance, postings);
+        } else {
+            topUpToCardBalance(wallet, balance, postings);
+        }
+        // Equal and opposite of the purchase, under a fresh reference id. The
+        // original PocketTransaction is deliberately left POSTED.
+        postings.add(LedgerPosting.walletPosting(
+                walletId, Direction.CREDIT, amountShillings, LedgerEntryType.REFUND,
+                AccountCode.SHOP_SETTLEMENT));
+        postings.add(LedgerPosting.clearingPosting(
+                AccountCode.SHOP_SETTLEMENT, Direction.DEBIT, amountShillings,
+                LedgerEntryType.REFUND, AccountCode.STUDENT_WALLET));
+
+        LedgerResult result = ledger.post(new LedgerPostingRequest(
+                idempotencyKey, REFUND_SCOPE, referenceId, tenantId, actorId(), postings, metadata));
+        BigDecimal updated = BigDecimal.valueOf(
+                result.balanceAfterByWallet().getOrDefault(walletId, wallet.getBalance()));
+
         PocketTransaction refund = newTransaction(
                 card,
                 PocketTransaction.Type.REFUND,
                 original.getAmount(),
                 original.getCategory(),
-                balance.add(original.getAmount()),
+                updated,
                 original.getTerminalId(),
                 original.getStoreItemId(),
                 original.getQuantity(),
-                "REFUND-" + original.getReference(),
+                refundProviderReference,
                 "Refund: " + (reason == null ? "" : reason));
+        refund.setReference(movementReference(referenceId));
         em.persist(refund);
-        card.setBalance(balance.add(original.getAmount()));
+        card.setBalance(updated);
         em.merge(card);
 
         if (original.getStoreItemId() != null) {
@@ -537,6 +664,163 @@ public class PocketMoneyService {
                 .setParameter("category", category)
                 .getSingleResult();
         return value == null ? ZERO : value;
+    }
+
+    private void requireIdempotencyKey(String idempotencyKey) {
+        if (idempotencyKey == null || idempotencyKey.isBlank()) {
+            throw new PocketMoneyException(
+                    PocketMoneyErrorCode.IDEMPOTENCY_REQUIRED,
+                    "An Idempotency-Key header is required");
+        }
+    }
+
+    private UUID deterministicWalletId(UUID studentId) {
+        return PocketMoneyHashes.deterministicId("WALLET", studentId.toString());
+    }
+
+    private UUID actorId() {
+        return CurrentUser.get().map(AuthenticatedUser::id).orElse(null);
+    }
+
+    private Map<String, String> chargeMetadata(UUID walletId, Map<String, Object> body) {
+        String cardUid = support.text(body.get("cardUid"));
+        String cardId = support.text(body.get("cardId"));
+        String terminalCode = support.text(body.get("terminalCode"));
+        String storeItemId = support.text(body.get("storeItemId"));
+        String quantity = String.valueOf(support.integer(body.get("quantity"), 1));
+        String providerReference = support.text(body.get("providerReference"));
+        Map<String, String> metadata = new LinkedHashMap<>();
+        metadata.put("cardUid", cardUid);
+        metadata.put("cardId", cardId);
+        metadata.put("terminalCode", terminalCode);
+        metadata.put("storeItemId", storeItemId);
+        metadata.put("quantity", quantity);
+        metadata.put("providerReference", providerReference);
+        metadata.put("businessFingerprint", "LEGACY_CHARGE|walletId=" + walletId
+                + "|cardUid=" + cardUid
+                + "|cardId=" + cardId
+                + "|terminalCode=" + terminalCode
+                + "|storeItemId=" + storeItemId
+                + "|quantity=" + quantity
+                + "|providerReference=" + providerReference);
+        return Map.copyOf(metadata);
+    }
+
+    private Map<String, String> refundMetadata(UUID walletId, UUID transactionId, String reason) {
+        String normalisedReason = reason == null ? "" : reason.trim();
+        Map<String, String> metadata = new LinkedHashMap<>();
+        metadata.put("originalTransactionId", transactionId == null ? "" : transactionId.toString());
+        metadata.put("reason", normalisedReason);
+        metadata.put("businessFingerprint", "LEGACY_REFUND|walletId=" + walletId
+                + "|originalTransactionId=" + (transactionId == null ? "" : transactionId)
+                + "|reason=" + normalisedReason);
+        return Map.copyOf(metadata);
+    }
+
+    /**
+     * Creates the deterministic wallet for a legacy card and seeds its balance
+     * with a balanced opening posting so the ledger can be reconciled.
+     */
+    private PmWallet seedWallet(
+            UUID walletId,
+            UUID tenantId,
+            Student student,
+            PocketCard card,
+            BigDecimal balance,
+            List<LedgerPosting> postings) {
+        PmWallet created = new PmWallet(
+                walletId, tenantId, student.getId(), limitShillings(card.getDailyLimit()), 0L);
+        created.setWeeklyLimit(limitShillings(card.getWeeklyLimit()));
+        created.setMonthlyLimit(limitShillings(card.getMonthlyLimit()));
+        PmWallet saved = wallets.saveAndFlush(created);
+        long opening = wholeShillings(balance);
+        if (opening > 0) {
+            postings.add(new LedgerPosting(
+                    null, AccountCode.PARENT_FUNDS_IN, AccountCode.STUDENT_WALLET,
+                    Direction.DEBIT, opening, LedgerEntryType.TOP_UP));
+            postings.add(new LedgerPosting(
+                    walletId, AccountCode.STUDENT_WALLET, AccountCode.PARENT_FUNDS_IN,
+                    Direction.CREDIT, opening, LedgerEntryType.TOP_UP));
+        }
+        return saved;
+    }
+
+    /** Aligns a pre-existing wallet that lagged behind the legacy card balance. */
+    private void topUpToCardBalance(
+            PmWallet wallet, BigDecimal cardBalance, List<LedgerPosting> postings) {
+        long target = wholeShillings(cardBalance);
+        long current = wallet.getBalance();
+        if (target <= current) {
+            return;
+        }
+        long adjustment = target - current;
+        postings.add(new LedgerPosting(
+                null, AccountCode.PARENT_FUNDS_IN, AccountCode.STUDENT_WALLET,
+                Direction.DEBIT, adjustment, LedgerEntryType.TOP_UP));
+        postings.add(new LedgerPosting(
+                wallet.getId(), AccountCode.STUDENT_WALLET, AccountCode.PARENT_FUNDS_IN,
+                Direction.CREDIT, adjustment, LedgerEntryType.TOP_UP));
+    }
+
+    private long wholeShillings(BigDecimal amount) {
+        if (amount == null) {
+            return 0L;
+        }
+        try {
+            return amount.longValueExact();
+        } catch (ArithmeticException exception) {
+            throw Errors.badRequest("INVALID_AMOUNT", "Money amounts must be whole shillings: " + amount);
+        }
+    }
+
+    private long limitShillings(BigDecimal amount) {
+        if (amount == null) {
+            return 0L;
+        }
+        return amount.max(ZERO).longValue();
+    }
+
+    private String movementReference(UUID referenceId) {
+        return "PTX-" + referenceId.toString().replace("-", "").substring(0, 10).toUpperCase();
+    }
+
+    private PocketTransaction findByMovementReference(UUID referenceId) {
+        String reference = movementReference(referenceId);
+        return em.createQuery(
+                        "select t from PocketTransaction t where t.reference = :reference",
+                        PocketTransaction.class)
+                .setParameter("reference", reference)
+                .getResultStream()
+                .findFirst()
+                .orElse(null);
+    }
+
+    /** Rebuilds the original response for a replay without writing a second row. */
+    private PocketTransaction replayedTransaction(
+            LedgerResult result,
+            UUID walletId,
+            PocketTransaction.Type type,
+            String description) {
+        PocketTransaction original = findByMovementReference(result.referenceId());
+        if (original != null) {
+            return original;
+        }
+        LedgerEntryType ledgerType = type == PocketTransaction.Type.PURCHASE
+                ? LedgerEntryType.PURCHASE
+                : LedgerEntryType.REFUND;
+        long amount = result.amountsByTypeAndAccount().getOrDefault(
+                LedgerResult.amountKey(ledgerType, AccountCode.STUDENT_WALLET), 0L);
+        PocketTransaction replay = new PocketTransaction();
+        replay.setId(result.referenceId());
+        replay.setReference(movementReference(result.referenceId()));
+        replay.setType(type);
+        replay.setAmount(BigDecimal.valueOf(amount));
+        replay.setBalanceAfter(BigDecimal.valueOf(
+                result.balanceAfterByWallet().getOrDefault(walletId, 0L)));
+        replay.setStatus(PocketTransaction.Status.POSTED);
+        replay.setDescription(description);
+        replay.setQuantity(1);
+        return replay;
     }
 
     private PocketCard findCardByUid(String uid) {

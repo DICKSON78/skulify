@@ -17,6 +17,10 @@ public interface LedgerEntryRepository extends JpaRepository<PmLedgerEntry, UUID
 
     boolean existsByIdempotencyKey(String idempotencyKey);
 
+    boolean existsByReferenceIdAndType(UUID referenceId, LedgerEntryType type);
+
+    boolean existsByTypeAndReversalOf(LedgerEntryType type, UUID reversalOf);
+
     /** Wallet balance is defined as credits minus debits, derived from the ledger. */
     @Query(value = """
             select coalesce(sum(case when direction = 'CREDIT' then amount else -amount end), 0)

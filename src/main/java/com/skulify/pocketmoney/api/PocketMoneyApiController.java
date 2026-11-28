@@ -9,12 +9,17 @@ import com.skulify.pocketmoney.api.PocketMoneyApiDtos.OpenWalletRequest;
 import com.skulify.pocketmoney.api.PocketMoneyApiDtos.PurchaseRequest;
 import com.skulify.pocketmoney.api.PocketMoneyApiDtos.PurchaseResponse;
 import com.skulify.pocketmoney.api.PocketMoneyApiDtos.ReconciliationResponse;
+import com.skulify.pocketmoney.api.PocketMoneyApiDtos.ReverseLedgerRequest;
 import com.skulify.pocketmoney.api.PocketMoneyApiDtos.TerminalRequest;
 import com.skulify.pocketmoney.api.PocketMoneyApiDtos.TerminalResponse;
 import com.skulify.pocketmoney.api.PocketMoneyApiDtos.TopUpRequest;
 import com.skulify.pocketmoney.api.PocketMoneyApiDtos.TopUpResponse;
 import com.skulify.pocketmoney.api.PocketMoneyApiDtos.WalletLimitsRequest;
 import com.skulify.pocketmoney.api.PocketMoneyApiDtos.WalletResponse;
+import com.skulify.pocketmoney.ledger.LedgerResult;
+import com.skulify.pocketmoney.ledger.LedgerReversalService;
+import com.skulify.pocketmoney.webhook.PocketMoneyWebhookService;
+import com.skulify.pocketmoney.webhook.WebhookDtos.Response;
 import java.util.List;
 import java.util.UUID;
 import org.springframework.web.bind.annotation.GetMapping;
@@ -35,14 +40,20 @@ public class PocketMoneyApiController {
     private final PocketMoneyApiService service;
     private final PocketMoneyProvisioningService provisioning;
     private final PocketMoneyPurchaseService purchases;
+    private final LedgerReversalService reversals;
+    private final PocketMoneyWebhookService webhooks;
 
     public PocketMoneyApiController(
             PocketMoneyApiService service,
             PocketMoneyProvisioningService provisioning,
-            PocketMoneyPurchaseService purchases) {
+            PocketMoneyPurchaseService purchases,
+            LedgerReversalService reversals,
+            PocketMoneyWebhookService webhooks) {
         this.service = service;
         this.provisioning = provisioning;
         this.purchases = purchases;
+        this.reversals = reversals;
+        this.webhooks = webhooks;
     }
 
     @PostMapping("/wallets")
@@ -151,6 +162,24 @@ public class PocketMoneyApiController {
     @GetMapping("/purchases")
     public List<PurchaseResponse> purchases(@RequestParam(required = false) UUID studentId) {
         return purchases.purchases(studentId);
+    }
+
+    @PostMapping("/ledger/reversals")
+    public LedgerResult reverse(
+            @RequestHeader("Idempotency-Key") String idempotencyKey,
+            @RequestBody ReverseLedgerRequest request) {
+        return reversals.reverse(request.entryId(), request.reason(), idempotencyKey);
+    }
+
+    @PostMapping(value = "/webhooks/{provider}", consumes = "application/json")
+    public Response webhook(
+            @PathVariable String provider,
+            @RequestHeader("X-Tenant-Id") UUID tenantId,
+            @RequestHeader(value = "X-Provider-Event-Id", required = false) String eventId,
+            @RequestHeader(value = "X-Skulify-Signature", required = false) String signature,
+            @RequestHeader(value = "Idempotency-Key", required = false) String idempotencyKey,
+            @RequestBody String rawBody) {
+        return webhooks.receive(tenantId, provider, eventId, signature, idempotencyKey, rawBody);
     }
 
     @GetMapping("/reconciliation/{walletId}")

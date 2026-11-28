@@ -475,6 +475,7 @@ public class AcademicDemoSeeder implements ApplicationRunner {
         UUID walletId = PocketMoneyHashes.deterministicId("WALLET", studentId.toString());
         UUID merchantId = PocketMoneyHashes.deterministicId("MERCHANT", "DEMO-CANTEEN");
         UUID cardId = PocketMoneyHashes.deterministicId("CARD", "SKUL-NFC-0001");
+        String cardHash = PocketMoneyHashes.identifier("SKUL-NFC-0001");
         UUID terminalId = PocketMoneyHashes.deterministicId("TERMINAL", "POS-CANTEEN-01");
 
         jdbc.update(
@@ -493,14 +494,15 @@ public class AcademicDemoSeeder implements ApplicationRunner {
                 insert into pm_cards
                     (id, tenant_id, wallet_id, uid_hash, uid_label, status, issued_at,
                      created_at, updated_at)
-                select ?, ?, ?, ?, 'SKUL-NFC-0001', 'ACTIVE', current_timestamp,
+                select ?, ?, ?, ?, ?, 'ACTIVE', current_timestamp,
                        current_timestamp, current_timestamp
                 where not exists (select 1 from pm_cards where id = ?)
                 """,
                 cardId,
                 SchoolTenants.DEMO_SCHOOL_ID,
                 walletId,
-                PocketMoneyHashes.identifier("SKUL-NFC-0001"),
+                cardHash,
+                PocketMoneyHashes.maskedLabel(cardHash),
                 cardId);
 
         jdbc.update(

@@ -13,6 +13,7 @@ import java.util.UUID;
 import java.util.stream.Collectors;
 import org.example.school_wallet.academic.AttendanceRecord;
 import org.example.school_wallet.academic.Enrolment;
+import org.example.school_wallet.academic.FeePayment;
 import org.example.school_wallet.academic.FeeRecord;
 import org.example.school_wallet.academic.GradeRecord;
 import org.example.school_wallet.academic.SchoolClass;
@@ -170,6 +171,7 @@ public class ParentPortalService {
             row.put("dueDate", fee.getDueDate());
             return row;
         }).toList());
+        result.put("feeContributions", feeContributions(student.getId(), fees));
 
         List<Enrolment> enrolments = em.createQuery(
                         "select e from Enrolment e where e.studentId = :studentId order by e.enrolmentDate desc",
@@ -224,6 +226,64 @@ public class ParentPortalService {
             throw Errors.forbidden("NOT_YOUR_RECORD", "This is not your child's record");
         }
         return student;
+    }
+
+    /** Per-fee contribution rows with an explicit paid/partial/unpaid status. */
+    private List<Map<String, Object>> feeContributions(UUID studentId, List<FeeRecord> fees) {
+        List<FeePayment> payments = em.createQuery(
+                        "select p from FeePayment p where p.studentId = :studentId order by p.paidAt, p.id",
+                        FeePayment.class)
+                .setParameter("studentId", studentId)
+                .getResultList();
+        Map<UUID, BigDecimal> confirmedByFee = new LinkedHashMap<>();
+        for (FeePayment payment : payments) {
+            if (payment.getStatus() == FeePayment.Status.CONFIRMED && payment.getFeeId() != null) {
+                confirmedByFee.merge(payment.getFeeId(),
+                        payment.getAmount() == null ? BigDecimal.ZERO : payment.getAmount(),
+                        BigDecimal::add);
+            }
+        }
+
+        List<Map<String, Object>> rows = new ArrayList<>();
+        for (FeeRecord fee : fees) {
+            BigDecimal billed = fee.getAmount() == null ? BigDecimal.ZERO : fee.getAmount();
+            BigDecimal confirmed = confirmedByFee.getOrDefault(fee.getId(), BigDecimal.ZERO);
+            String status = confirmed.compareTo(billed) >= 0 ? "PAID"
+                    : confirmed.compareTo(BigDecimal.ZERO) > 0 ? "PARTIAL" : "UNPAID";
+            List<FeePayment> feePayments = payments.stream()
+                    .filter(payment -> fee.getId().equals(payment.getFeeId()))
+                    .filter(payment -> payment.getStatus() == FeePayment.Status.CONFIRMED)
+                    .toList();
+            if (feePayments.isEmpty()) {
+                rows.add(contribution(fee, "", "", "", billed, "UNPAID"));
+            } else {
+                for (FeePayment payment : feePayments) {
+                    rows.add(contribution(
+                            fee,
+                            payment.getMethod(),
+                            payment.getProviderReference(),
+                            payment.getPaidAt(),
+                            payment.getAmount(),
+                            status));
+                }
+            }
+        }
+        return rows;
+    }
+
+    private Map<String, Object> contribution(
+            FeeRecord fee, String method, String reference, String paidAt,
+            BigDecimal amount, String status) {
+        Map<String, Object> row = new LinkedHashMap<>();
+        row.put("feeReference", fee.getReference());
+        row.put("feeType", fee.getFeeType());
+        row.put("amount", amount);
+        row.put("method", method == null || method.isBlank() ? "-" : method);
+        row.put("paidAt", reference == null || reference.isBlank()
+                ? (paidAt == null || paidAt.isBlank() ? "-" : paidAt)
+                : reference);
+        row.put("contributionStatus", status);
+        return row;
     }
 
     private UUID currentClassId(List<Enrolment> enrolments) {

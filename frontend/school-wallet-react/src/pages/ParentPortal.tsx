@@ -19,6 +19,7 @@ type Overview = {
     letters?: Row[];
     fees?: Row;
     feeRecords?: Row[];
+    feeContributions?: Row[];
     enrolments?: Row[];
     timetable?: Row[];
 };
@@ -75,6 +76,22 @@ const toneForValue = (value: unknown): string => {
         return 'danger';
     }
     return 'info';
+};
+
+// Fee records use a payment vocabulary: PENDING means the guardian still owes it.
+const feeStatusLabel = (value: unknown): string => {
+    const normalised = text(value).toUpperCase();
+    if (normalised === 'PENDING') return 'UNPAID';
+    if (['PAID', 'PARTIAL', 'UNPAID'].includes(normalised)) return normalised;
+    return label(value);
+};
+
+const feeStatusTone = (value: unknown): string => {
+    const normalised = text(value).toUpperCase();
+    if (normalised === 'PENDING' || normalised === 'UNPAID') return 'danger';
+    if (normalised === 'PAID') return 'success';
+    if (normalised === 'PARTIAL') return 'warning';
+    return toneForValue(value);
 };
 
 const iconForValue = (tone: string): string => {
@@ -311,7 +328,6 @@ export default function ParentPortal() {
 
     const student = overview?.student ?? {};
     const studentName = label(student.name);
-    const attendance = overview?.attendance ?? {};
     const fees = overview?.fees ?? {};
     // The backend already filters to PUBLISHED; keep the guard here so a stale
     // payload can never expose an unapproved class position.
@@ -324,7 +340,6 @@ export default function ParentPortal() {
     );
 
     const average = pct(bestCard?.average ?? (overview?.gradesByTerm?.[0]?.average ?? 0));
-    const attendanceRate = pct(attendance.rate);
     const semester = asRow(overview?.semesterAttendance);
     const semesterChild = asRow(semester.student);
     const semesterProgress = pct(semester.semesterProgress);
@@ -332,9 +347,6 @@ export default function ParentPortal() {
     const semesterWeeks = num(semester.numberOfWeeks);
     const semesterWeek = num(semester.week);
     const semesterWeekRows = rows(semester.weeks);
-    const semesterSelectedWeek =
-        semesterWeekRows.find((weekRow) => num(weekRow.number) === semesterWeek) ?? {};
-    const semesterChildStatus = text(semesterSelectedWeek.status);
     const weekProgress = pct(semester.weekProgress);
     const markedThisWeek = num(semester.markedThisWeek);
     const semesterClassSize = num(semester.totalStudents);
@@ -345,8 +357,17 @@ export default function ParentPortal() {
     const classSize = num(bestCard?.classSize);
     const positionProgress =
         position && classSize ? clamp(((classSize - position + 1) / classSize) * 100) : 0;
-    const shareOfTotal = (value: unknown): number =>
-        num(attendance.total) ? pct((num(value) / num(attendance.total)) * 100) : 0;
+    const contributionRows = rows(overview?.feeContributions);
+    const contributionCounts = contributionRows.reduce<{ paid: number; partial: number; unpaid: number }>(
+        (counts, contribution) => {
+            const status = text(contribution.contributionStatus).toUpperCase();
+            if (status === 'PARTIAL') counts.partial += 1;
+            else if (status === 'PAID') counts.paid += 1;
+            else counts.unpaid += 1;
+            return counts;
+        },
+        { paid: 0, partial: 0, unpaid: 0 },
+    );
 
     const tabs: Array<{
         key: TopTab;
@@ -728,12 +749,6 @@ export default function ParentPortal() {
                                 />
                                 {attendanceTab === 'weeks' && (
                                     <div className="space-y-4">
-                                        <div className="parent-metric-grid parent-metric-grid--compact">
-                                            <MetricCard label="Weeks complete" value={`${completedWeeks} / ${semesterWeeks}`} icon="CalendarCheck" progress={semesterProgress} tone="success" footer={`${label(semester.termName)} · week ${semesterWeek}`} />
-                                            <MetricCard label="Semester attendance" value={`${Math.round(semesterProgress)}%`} icon="ChartLineUp" progress={semesterProgress} tone="primary" footer="Completed weeks ÷ semester weeks" />
-                                            <MetricCard label="Marked in week" value={markedThisWeek} icon="ListChecks" progress={weekProgress} tone="warning" footer={`${label(semester.className)} · ${semesterClassSize} student(s)`} />
-                                            <MetricCard label="Child status" value={semesterChildStatus ? label(semesterChildStatus) : '—'} icon="UserCheck" progress={semesterChildStatus ? 100 : 0} tone={semesterChildStatus === 'PRESENT' ? 'success' : 'info'} footer={`Week ${semesterWeek || '—'} register`} />
-                                        </div>
                                         <FormCard title="Progress" icon="ChartLineUp">
                                             <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
                                                 <div>
@@ -807,13 +822,6 @@ export default function ParentPortal() {
 
                                 {attendanceTab === 'daily' && (
                                     <div className="space-y-4">
-                                        <div className="parent-metric-grid parent-metric-grid--compact">
-                                            <MetricCard label="Days" value={num(attendance.total)} icon="CalendarBlank" progress={100} tone="primary" footer="Recorded sessions" />
-                                            <MetricCard label="Present" value={num(attendance.present)} icon="CheckCircle" progress={attendanceRate} tone="success" footer="Attended sessions" />
-                                            <MetricCard label="Absent" value={num(attendance.absent)} icon="XCircle" progress={shareOfTotal(attendance.absent)} tone="danger" footer="Missed sessions" />
-                                            <MetricCard label="Late" value={num(attendance.late)} icon="Clock" progress={shareOfTotal(attendance.late)} tone="warning" footer="Arrived after time" />
-                                            <MetricCard label="Excused" value={num(attendance.excused)} icon="CalendarPlus" progress={shareOfTotal(attendance.excused)} tone="info" footer="Approved absence" />
-                                        </div>
                                         <ParentTableCard
                                             title="Attendance record"
                                             count={rows(overview?.attendanceRecords).length}
@@ -878,11 +886,6 @@ export default function ParentPortal() {
 
                         {tab === 'fees' && (
                             <div className="space-y-4">
-                                <div className="parent-metric-grid parent-metric-grid--compact">
-                                    <MetricCard label="Billed" value={money(fees.billed)} icon="Invoice" progress={feeBilled ? 100 : 0} tone="primary" footer="Total invoiced" />
-                                    <MetricCard label="Paid" value={money(fees.paid)} icon="CheckCircle" progress={feeClearance} tone="success" footer="Settled so far" />
-                                    <MetricCard label="Outstanding" value={money(fees.outstanding)} icon="Hourglass" progress={100 - feeClearance} tone="warning" footer="Remaining balance" />
-                                </div>
                                 <ParentTableCard
                                     title="Fee records"
                                     count={rows(overview?.feeRecords).length}
@@ -907,11 +910,47 @@ export default function ParentPortal() {
                                                     <td><div className="table-cell-content"><TableIcon label="Amount" value={fee.amount} /><CellText value={money(fee.amount)} /></div></td>
                                                     <td><div className="table-cell-content"><TableIcon label="Paid" value={fee.paidAmount} /><CellText value={money(fee.paidAmount)} /></div></td>
                                                     <td><div className="table-cell-content"><TableIcon label="Due" value={fee.dueDate} /><CellText value={fee.dueDate} /></div></td>
-                                                    <td><div className="table-cell-content"><TableIcon label="Status" value={fee.status} /><CellText value={fee.status}><StatusBadge label={label(fee.status)} tone={toneForValue(fee.status)} /></CellText></div></td>
+                                                    <td><div className="table-cell-content"><TableIcon label="Status" value={fee.status} /><CellText value={fee.status}><StatusBadge label={feeStatusLabel(fee.status)} tone={feeStatusTone(fee.status)} /></CellText></div></td>
                                                 </tr>
                                             ))}
                                             {rows(overview?.feeRecords).length === 0 && (
                                                 <TableEmptyState colSpan={6} message="No fee records yet." />
+                                            )}
+                                        </tbody>
+                                    </table>
+                                </ParentTableCard>
+                                <p className="text-xs text-muted">
+                                    {contributionCounts.paid} paid · {contributionCounts.partial} partial · {contributionCounts.unpaid} unpaid
+                                </p>
+                                <ParentTableCard
+                                    title="Contributions"
+                                    count={contributionRows.length}
+                                    icon="Invoice"
+                                >
+                                    <table className="re-table parent-table">
+                                        <thead>
+                                            <tr>
+                                                <th><span className="table-col"><TableIcon label="Fee reference" /><span>Fee reference</span></span></th>
+                                                <th><span className="table-col"><TableIcon label="Fee type" /><span>Fee type</span></span></th>
+                                                <th><span className="table-col"><TableIcon label="Amount" /><span>Amount</span></span></th>
+                                                <th><span className="table-col"><TableIcon label="Method" /><span>Method</span></span></th>
+                                                <th><span className="table-col"><TableIcon label="Paid at" /><span>Paid at</span></span></th>
+                                                <th><span className="table-col"><TableIcon label="Status" /><span>Status</span></span></th>
+                                            </tr>
+                                        </thead>
+                                        <tbody>
+                                            {contributionRows.map((contribution, index) => (
+                                                <tr key={`${text(contribution.feeReference)}-${index}`}>
+                                                    <td className="font-mono text-xs"><div className="table-cell-content"><TableIcon label="Fee reference" value={contribution.feeReference} /><CellText value={contribution.feeReference} /></div></td>
+                                                    <td><div className="table-cell-content"><TableIcon label="Fee type" value={contribution.feeType} /><CellText value={contribution.feeType} /></div></td>
+                                                    <td><div className="table-cell-content"><TableIcon label="Amount" value={contribution.amount} /><CellText value={money(contribution.amount)} /></div></td>
+                                                    <td><div className="table-cell-content"><TableIcon label="Method" value={contribution.method} /><CellText value={contribution.method} /></div></td>
+                                                    <td><div className="table-cell-content"><TableIcon label="Paid at" value={contribution.paidAt} /><CellText value={contribution.paidAt} /></div></td>
+                                                    <td><div className="table-cell-content"><TableIcon label="Status" value={contribution.contributionStatus} /><CellText value={contribution.contributionStatus}><StatusBadge label={feeStatusLabel(contribution.contributionStatus)} tone={feeStatusTone(contribution.contributionStatus)} /></CellText></div></td>
+                                                </tr>
+                                            ))}
+                                            {contributionRows.length === 0 && (
+                                                <TableEmptyState colSpan={6} message="No contributions yet." />
                                             )}
                                         </tbody>
                                     </table>

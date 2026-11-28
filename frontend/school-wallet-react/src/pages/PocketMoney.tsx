@@ -151,7 +151,7 @@ function BankCard({
 
             <div>
                 <div className="sk3-lbl">Card UID (display only)</div>
-                <div className="sk3-num">{uid || 'SKUL-NFC-0001'}</div>
+                <div className="sk3-num">{uid || 'CARD-****'}</div>
             </div>
 
             <div className="sk3-bottom">
@@ -244,6 +244,7 @@ export default function PocketMoney() {
     const [items, setItems] = useState<Row[]>([]);
     const [terminals, setTerminals] = useState<Row[]>([]);
     const [cardId, setCardId] = useState('');
+    const [paymentCardUid, setPaymentCardUid] = useState('');
     const [balance, setBalance] = useState<Balance | null>(null);
     const [transactions, setTransactions] = useState<Row[]>([]);
     const [topupList, setTopupList] = useState<Row[]>([]);
@@ -265,6 +266,9 @@ export default function PocketMoney() {
     const [settingsRefundWindow, setSettingsRefundWindow] = useState('30');
     const [settingsDailyCashLimit, setSettingsDailyCashLimit] = useState('50000');
     const [settingsCurrency, setSettingsCurrency] = useState('TZS');
+
+    // A typed terminal UID belongs to one card; never carry it to another card.
+    useEffect(() => { setPaymentCardUid(''); }, [cardId]);
 
     const settingsRequest = async <T,>(path: string, init?: RequestInit): Promise<T> => {
         const token = localStorage.getItem('school_wallet_access_token');
@@ -458,7 +462,7 @@ export default function PocketMoney() {
         try {
             const result = await pocketMoneyApi.purchase<Row>(idem(), {
                 studentId: text(selectedCard?.studentId),
-                cardUid: text(selectedCard?.uid),
+                cardUid: paymentCardUid.trim(),
                 terminalCode,
                 deviceKey: terminalKey,
                 amount: chargeTotal,
@@ -546,7 +550,7 @@ export default function PocketMoney() {
 
     const card = (
         <BankCard
-            uid={text(selectedCard?.uid) || 'SKUL-NFC-0001'}
+            uid={text(selectedCard?.uidLabel) || text(selectedCard?.uid) || 'CARD-****'}
             balanceValue={money(balance?.balance)}
             account={studentName}
             status={text(selectedCard?.status) || 'ACTIVE'}
@@ -576,7 +580,7 @@ export default function PocketMoney() {
                         <option value="">Choose a student card...</option>
                         {cards.map((row) => (
                             <option key={text(row.id)} value={text(row.id)}>
-                                {text(row.uid)} · {text(row.status)}
+                                {text(row.uidLabel) || text(row.uid)} · {text(row.status)}
                             </option>
                         ))}
                     </select>
@@ -884,9 +888,10 @@ export default function PocketMoney() {
                                         <span className="form-label">Card UID (sensor tap)</span>
                                         <input
                                             className="form-input w-full font-mono"
-                                            value={text(selectedCard?.uid)}
-                                            readOnly
-                                            placeholder="SKUL-NFC-0001"
+                                            value={paymentCardUid}
+                                            onChange={(event) => setPaymentCardUid(event.target.value)}
+                                            placeholder="Tap the card or enter the full UID"
+                                            aria-label="Card UID for sensor payment"
                                         />
                                     </label>
                                     <label className="block">
@@ -932,7 +937,7 @@ export default function PocketMoney() {
                                     </div>
                                     <button
                                         type="button"
-                                        disabled={!selectedCard || !terminalCode || !terminalKey || !itemId || chargeTotal <= 0}
+                                        disabled={!selectedCard || !paymentCardUid.trim() || !terminalCode || !terminalKey || !itemId || chargeTotal <= 0}
                                         onClick={() => void charge()}
                                         className="btn-primary"
                                     >

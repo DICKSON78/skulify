@@ -127,7 +127,7 @@ public class PocketMoneyProvisioningService {
         card.setTenantId(studentTenant(student, user));
         card.setWalletId(wallet.getId());
         card.setUidHash(uidHash);
-        card.setUidLabel(uid.length() > 60 ? uid.substring(0, 60) : uid);
+        card.setUidLabel(PocketMoneyHashes.maskedLabel(uidHash));
         card.setStatus(PmCardStatus.ACTIVE);
         card.setIssuedAt(now);
         card.setCreatedAt(now);
@@ -341,12 +341,13 @@ public class PocketMoneyProvisioningService {
     }
 
     private CardResponse toCardResponse(PmCard card) {
+        String label = PocketMoneyHashes.maskedLabel(card.getUidHash());
         return new CardResponse(
                 card.getId(),
                 walletStudent(card.getWalletId()),
                 card.getWalletId(),
-                card.getUidLabel(),
-                card.getUidLabel(),
+                label,
+                label,
                 card.getStatus().name(),
                 card.getIssuedAt());
     }

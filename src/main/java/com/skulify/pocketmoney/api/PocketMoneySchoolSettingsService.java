@@ -17,6 +17,7 @@ import java.util.Objects;
 import java.util.UUID;
 import org.example.school_wallet.common.error.Errors;
 import org.example.school_wallet.common.tenant.SchoolContext;
+import org.example.school_wallet.common.tenant.TenantContext;
 import org.example.school_wallet.security.AuthenticatedUser;
 import org.example.school_wallet.security.CurrentUser;
 import org.example.school_wallet.security.ResourceAccessPolicy;
@@ -130,7 +131,14 @@ public class PocketMoneySchoolSettingsService {
             throw Errors.badRequest("TENANT_REQUIRED", "A tenant is required");
         }
         if (user.isSuperAdmin()) {
-            return tenantId;
+            if (TenantContext.SYSTEM_TENANT_ID.equals(tenantId)) {
+                throw Errors.forbidden("SCHOOL_CONTEXT_REQUIRED", "Select a school to continue");
+            }
+            UUID selected = SchoolContext.require(user.tenantId(), true);
+            if (!Objects.equals(selected, tenantId)) {
+                throw Errors.forbidden("FORBIDDEN", "Record belongs to another school");
+            }
+            return selected;
         }
         UUID currentTenant = SchoolContext.require(user.tenantId(), false);
         if (!Objects.equals(currentTenant, tenantId)) {

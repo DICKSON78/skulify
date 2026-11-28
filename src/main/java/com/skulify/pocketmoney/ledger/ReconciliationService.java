@@ -46,7 +46,7 @@ public class ReconciliationService {
                 wallet.getId(), wallet.getBalance(), ledgerBalance, wallet.getBalance() == ledgerBalance);
         if (!result.healthy()) {
             eventPublisher.publishEvent(new ReconciliationMismatchEvent(
-                    wallet.getId(), wallet.getBalance(), ledgerBalance));
+                    wallet.getTenantId(), wallet.getId(), wallet.getBalance(), ledgerBalance));
         }
         return result;
     }

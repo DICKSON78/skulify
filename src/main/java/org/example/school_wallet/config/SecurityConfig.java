@@ -65,6 +65,8 @@ public class SecurityConfig {
             .authorizeHttpRequests(authorize -> authorize
                 .requestMatchers(HttpMethod.OPTIONS, "/**").permitAll()
                 .requestMatchers(
+                    HttpMethod.POST, "/api/v1/pocket-money/webhooks/**").permitAll()
+                .requestMatchers(
                     "/api/v1/auth/**",
                     "/api/v1/public/tests/**",
                     "/actuator/health",

@@ -1,10 +1,49 @@
 import { Link, useLocation, useNavigate } from 'react-router-dom';
-import { useEffect, useRef, useState, type ReactNode } from 'react';
+import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
 import { useAuth } from '../auth/AuthContext';
+import { api as resourceApi } from '../lib/api';
 import Icon from './Icon';
 
 type NavItem = { path: string; label: string; icon: string };
 type NavGroup = { label: string; items: NavItem[] };
+type NotificationRow = {
+    id?: string;
+    subject?: string;
+    body?: string;
+    status?: string;
+    channel?: string;
+    createdAt?: string;
+    updatedAt?: string;
+};
+
+const asText = (value: unknown): string =>
+    value === null || value === undefined ? '' : String(value);
+
+const notificationIcon = (row: NotificationRow): string => {
+    const status = asText(row.status).toUpperCase();
+    if (status === 'PENDING') return 'Clock';
+    if (status === 'SENT') return 'CheckCircle';
+    if (status === 'FAILED') return 'WarningCircle';
+    const channel = asText(row.channel).toUpperCase();
+    if (channel === 'SMS') return 'Phone';
+    if (channel === 'EMAIL' || channel === 'WHATSAPP') return 'EnvelopeOpen';
+    return 'Bell';
+};
+
+const notificationTime = (row: NotificationRow): string => {
+    const raw = asText(row.createdAt) || asText(row.updatedAt);
+    if (!raw) return '—';
+    const date = new Date(raw);
+    if (Number.isNaN(date.getTime())) return raw;
+    return date.toLocaleString('en-GB', {
+        timeZone: 'Africa/Dar_es_Salaam',
+        day: 'numeric',
+        month: 'short',
+        hour: '2-digit',
+        minute: '2-digit',
+        hour12: false,
+    });
+};
 
 const navGroups: NavGroup[] = [
     {
@@ -106,6 +145,11 @@ export default function Layout({ children }: { children: ReactNode }) {
     const [sidebarOpen, setSidebarOpen] = useState(false);
     const [userMenuOpen, setUserMenuOpen] = useState(false);
     const [notificationsOpen, setNotificationsOpen] = useState(false);
+    const [notifications, setNotifications] = useState<NotificationRow[]>([]);
+    const [notificationsLoading, setNotificationsLoading] = useState(false);
+    const [notificationsError, setNotificationsError] = useState('');
+    const [showAllNotifications, setShowAllNotifications] = useState(false);
+    const notificationRequest = useRef(0);
     const [now, setNow] = useState(new Date());
     const desktopSidebarRef = useRef<HTMLElement | null>(null);
     const mobileSidebarRef = useRef<HTMLDivElement | null>(null);
@@ -128,6 +172,45 @@ export default function Layout({ children }: { children: ReactNode }) {
         await logout();
         navigate('/login', { replace: true });
     };
+
+    const loadNotifications = useCallback(async () => {
+        const requestId = ++notificationRequest.current;
+        setNotificationsLoading(true);
+        setNotificationsError('');
+        try {
+            const page = await resourceApi.list<NotificationRow>('notifications', 0, 20, '');
+            if (requestId !== notificationRequest.current) return;
+            setNotifications(page.content ?? []);
+        } catch {
+            if (requestId !== notificationRequest.current) return;
+            setNotifications([]);
+            setNotificationsError('Notifications are not available for this account.');
+        } finally {
+            if (requestId === notificationRequest.current) setNotificationsLoading(false);
+        }
+    }, []);
+
+    const markAllNotificationsRead = useCallback(async () => {
+        const pending = notifications.filter((row) =>
+            asText(row.status).toUpperCase() === 'PENDING' && Boolean(asText(row.id)));
+        if (pending.length === 0) return;
+        setNotificationsLoading(true);
+        setNotificationsError('');
+        try {
+            await Promise.all(pending.map((row) =>
+                resourceApi.update('notifications', asText(row.id), { status: 'SENT' })));
+            await loadNotifications();
+        } catch {
+            setNotificationsError('Could not update notifications. Please try again.');
+            setNotificationsLoading(false);
+        }
+    }, [notifications, loadNotifications]);
+
+    const pendingNotifications = notifications.filter((row) =>
+        asText(row.status).toUpperCase() === 'PENDING');
+    const visibleNotifications = showAllNotifications
+        ? notifications
+        : notifications.slice(0, 5);
 
     useEffect(() => {
         const timer = setInterval(() => setNow(new Date()), 1000);
@@ -233,17 +316,6 @@ export default function Layout({ children }: { children: ReactNode }) {
             </nav>
 
             <div className="sidebar-footer">
-                {can('/settings') && (
-                    <Link
-                        to="/settings"
-                        data-active={isActive('/settings') ? 'true' : undefined}
-                        onClick={() => mobile && setSidebarOpen(false)}
-                        className="sidebar-item"
-                    >
-                        <Icon name="GearSix" size={20} className="shrink-0" />
-                        <span>Settings</span>
-                    </Link>
-                )}
                 {hasRole('SUPER_ADMIN') && (
                     <label className="sidebar-school-switcher md:hidden" title="Active school">
                         <Icon name="Buildings" size={16} />
@@ -351,8 +423,13 @@ export default function Layout({ children }: { children: ReactNode }) {
                         <div className="dropdown-anchor">
                             <button
                                 onClick={() => {
-                                    setNotificationsOpen((open) => !open);
+                                    const opening = !notificationsOpen;
+                                    setNotificationsOpen(opening);
                                     setUserMenuOpen(false);
+                                    if (opening) {
+                                        setShowAllNotifications(false);
+                                        void loadNotifications();
+                                    }
                                 }}
                                 className="relative icon-circle"
                                 aria-label="Notifications"
@@ -365,13 +442,64 @@ export default function Layout({ children }: { children: ReactNode }) {
                                 <div className="dropdown-panel notification-panel">
                                     <div className="notification-header">
                                         <h3 className="notification-title">Notifications</h3>
-                                        <span className="notification-link">Mark all as read</span>
+                                        <button
+                                            type="button"
+                                            className="notification-link"
+                                            disabled={notificationsLoading || pendingNotifications.length === 0}
+                                            onClick={() => void markAllNotificationsRead()}
+                                        >
+                                            Mark all as read
+                                        </button>
                                     </div>
                                     <div className="notification-list">
-                                        <div className="notification-empty">You're all caught up.</div>
+                                        {notificationsLoading && (
+                                            <div className="notification-empty">Loading notifications...</div>
+                                        )}
+                                        {!notificationsLoading && notificationsError && (
+                                            <div className="notification-empty">{notificationsError}</div>
+                                        )}
+                                        {!notificationsLoading && !notificationsError
+                                            && visibleNotifications.length === 0 && (
+                                                <div className="notification-empty">You're all caught up.</div>
+                                            )}
+                                        {!notificationsLoading && !notificationsError
+                                            && visibleNotifications.map((row, index) => {
+                                                const unread = asText(row.status).toUpperCase() === 'PENDING';
+                                                return (
+                                                    <div
+                                                        key={`${asText(row.id)}-${index}`}
+                                                        className={`notification-item ${unread ? 'unread' : ''}`}
+                                                    >
+                                                        {unread && (
+                                                            <span className="notification-dot" aria-hidden="true" />
+                                                        )}
+                                                        <span className="notification-icon">
+                                                            <Icon name={notificationIcon(row)} size={18} />
+                                                        </span>
+                                                        <div className="notification-copy">
+                                                            <strong>{asText(row.subject) || 'Notification'}</strong>
+                                                            <span title={asText(row.body)}>
+                                                                {asText(row.body) || 'No details provided.'}
+                                                            </span>
+                                                        </div>
+                                                        <span className="notification-time">
+                                                            {notificationTime(row)}
+                                                        </span>
+                                                    </div>
+                                                );
+                                            })}
                                     </div>
                                     <div className="notification-footer">
-                                        <span className="notification-link">View all notifications</span>
+                                        <button
+                                            type="button"
+                                            className="notification-link"
+                                            onClick={() =>
+                                                setShowAllNotifications((showAll) => !showAll)}
+                                        >
+                                            {showAllNotifications
+                                                ? 'Show fewer notifications'
+                                                : 'View all notifications'}
+                                        </button>
                                     </div>
                                 </div>
                             )}

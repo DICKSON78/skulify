@@ -33,7 +33,7 @@ public class PmCard {
     @Column(name = "uid_hash", nullable = false, updatable = false, length = 64)
     private String uidHash;
 
-    /** Display-only copy of the card identifier; the secret is the terminal device key. */
+    /** Masked display label derived from the hash; never a copy of the card UID. */
     @Column(name = "uid_label", length = 60)
     private String uidLabel;
 

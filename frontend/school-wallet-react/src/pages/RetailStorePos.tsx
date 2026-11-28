@@ -149,7 +149,6 @@ export default function RetailStorePos() {
                 setCards(rows);
                 const preferred = rows.find((row) => text(row.status) === 'ACTIVE') ?? rows[0];
                 setCardId((current) => current || text(preferred?.id));
-                setCardUid((current) => current || text(preferred?.uid));
                 setStudentId((current) => current || text(preferred?.studentId));
             })
             .catch(() => undefined);
@@ -213,7 +212,6 @@ export default function RetailStorePos() {
         resetCheckoutIdentity();
         setCardId(id);
         const card = cards.find((row) => text(row.id) === id);
-        setCardUid(text(card?.uid));
         setStudentId(text(card?.studentId));
     };
 
@@ -701,6 +699,7 @@ export default function RetailStorePos() {
                                             aria-label="Student card UID"
                                         />
                                     </div>
+                                    <span className="retail-panel-hint">Tap the card or enter the full UID</span>
                                 </label>
 
                                 <div className="retail-keyval-grid">
@@ -721,7 +720,7 @@ export default function RetailStorePos() {
                                             <option value="">Scan a card or choose manually...</option>
                                             {cards.map((row) => (
                                                 <option key={text(row.id)} value={text(row.id)}>
-                                                    {text(row.uid)} · {text(row.status)}
+                                                    {text(row.uidLabel) || text(row.uid)} · {text(row.status)}
                                                 </option>
                                             ))}
                                         </select>

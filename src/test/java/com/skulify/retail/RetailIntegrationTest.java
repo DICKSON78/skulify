@@ -710,7 +710,8 @@ class RetailIntegrationTest {
         jdbc.update("""
                 insert into pm_cards (id, tenant_id, wallet_id, uid_hash, uid_label, status, issued_at, created_at, updated_at)
                 values (?, ?, ?, ?, ?, 'ACTIVE', ?, ?, ?)
-                """, cardId, tenantId, walletId, PocketMoneyHashes.identifier(cardUid), cardUid, now, now, now);
+                """, cardId, tenantId, walletId, PocketMoneyHashes.identifier(cardUid),
+                PocketMoneyHashes.maskedLabel(PocketMoneyHashes.identifier(cardUid)), now, now, now);
         jdbc.update("""
                 insert into pm_terminals (id, tenant_id, merchant_id, code, device_key_hash, status, created_at, updated_at)
                 values (?, ?, ?, ?, ?, 'ACTIVE', ?, ?)

@@ -63,6 +63,8 @@ public class LedgerPostingTransaction {
 
         Map<String, Long> amountsByTypeAndAccount = new LinkedHashMap<>();
         Instant now = Instant.now();
+        String reversalMeta = request.metadata() == null ? null : request.metadata().get("reversalOf");
+        String reversalOf = reversalMeta == null || reversalMeta.isBlank() ? null : reversalMeta;
         List<PmLedgerEntry> entries = new ArrayList<>();
         for (LedgerPosting posting : request.postings()) {
             PmLedgerEntry entry = new PmLedgerEntry();
@@ -70,6 +72,7 @@ public class LedgerPostingTransaction {
             entry.setTenantId(request.tenantId());
             entry.setWalletId(posting.walletId());
             entry.setReferenceId(request.referenceId());
+            entry.setReversalOf(reversalOf == null ? null : UUID.fromString(reversalOf));
             entry.setType(posting.type());
             entry.setDirection(posting.direction());
             entry.setAmount(posting.amount());

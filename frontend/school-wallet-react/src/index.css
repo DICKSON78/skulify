@@ -466,7 +466,6 @@ a { color: inherit; }
   background: var(--card);
   border: 1px solid var(--border);
   border-radius: var(--radius-card);
-  box-shadow: var(--shadow-card);
 }
 
 .card { padding: 22px; }
@@ -650,10 +649,10 @@ a { color: inherit; }
   max-width: 72px;
   min-height: 4px;
   border-radius: 10px 10px 0 0;
-  background: linear-gradient(180deg, #64B5F6 0%, var(--primary) 100%);
+  background: var(--primary);
 }
 
-.chart-bar.secondary { background: linear-gradient(180deg, var(--primary) 0%, var(--primary-dark) 100%); }
+.chart-bar.secondary { background: var(--primary-dark); }
 
 .chart-axis-label {
   color: var(--muted);
@@ -765,7 +764,7 @@ a { color: inherit; }
 .btn-accent {
   border: 1px solid transparent;
   color: #FFFFFF;
-  background: linear-gradient(135deg, var(--primary), var(--primary-dark));
+  background: var(--primary);
 }
 .btn-accent:hover { transform: translateY(-1px); }
 
@@ -856,7 +855,6 @@ a { color: inherit; }
   background: var(--card);
   border: 1px solid var(--border-strong);
   border-radius: var(--radius-card);
-  box-shadow: var(--shadow-card);
 }
 
 .form-shell-intro {
@@ -1045,7 +1043,6 @@ a { color: inherit; }
   background: var(--card);
   border: 1px solid var(--border);
   border-radius: var(--radius-card);
-  box-shadow: var(--shadow-card);
 }
 
 .re-table { width: 100%; border-collapse: collapse; font-size: 13px; }
@@ -1137,7 +1134,6 @@ a { color: inherit; }
   background: var(--card);
   border: 1px solid var(--border);
   border-radius: var(--radius-card);
-  box-shadow: var(--shadow-card);
 }
 
 .tab-nav { display: flex; margin-bottom: -1px; overflow-x: auto; border-bottom: 1px solid var(--border); }
@@ -1217,7 +1213,6 @@ a { color: inherit; }
   border: 1px solid var(--border);
   border-radius: 18px;
   background: var(--card);
-  box-shadow: var(--shadow-pop);
   animation: dropdownIn 180ms ease-out;
 }
 
@@ -1327,17 +1322,7 @@ a { color: inherit; }
   border: 1px solid var(--border);
   border-radius: 24px;
   background: var(--card);
-  box-shadow: var(--shadow-pop);
   animation: modalIn 200ms ease-out;
-}
-
-.modal-card::before {
-  content: '';
-  position: absolute;
-  inset: 0 0 auto;
-  height: 100px;
-  pointer-events: none;
-  background: linear-gradient(180deg, var(--primary-light), rgba(255, 255, 255, 0));
 }
 
 .modal-card > * { position: relative; }
@@ -1369,7 +1354,7 @@ a { color: inherit; }
   gap: 14px;
   padding: 24px 64px 20px 24px;
   border-bottom: 1px solid var(--border-strong);
-  background: linear-gradient(180deg, var(--primary-light), var(--card));
+  background: var(--card);
 }
 .view-modal-header .modal-title { margin-top: 0; }
 
@@ -1437,7 +1422,6 @@ a { color: inherit; }
   border: 1px solid var(--border);
   border-radius: 24px;
   background: var(--card);
-  box-shadow: var(--shadow-card);
 }
 
 .login-mark { display: grid; place-items: center; width: 52px; height: 52px; margin: 0 auto 14px; border-radius: 16px; color: var(--primary); background: var(--primary-light); }

@@ -99,7 +99,8 @@ public class GlobalExceptionHandler {
     private HttpStatus pocketMoneyStatus(PocketMoneyErrorCode code) {
         return switch (code) {
             case INVALID_AMOUNT, IDEMPOTENCY_REQUIRED, REFUND_EXCEEDS_SALE,
-                    REFUND_TIMESTAMP_REQUIRED -> HttpStatus.BAD_REQUEST;
+                    REFUND_TIMESTAMP_REQUIRED, WEBHOOK_SIGNATURE_INVALID, WEBHOOK_EVENT_INVALID
+                    -> HttpStatus.BAD_REQUEST;
             case WALLET_NOT_FOUND, CARD_NOT_FOUND, MERCHANT_NOT_FOUND,
                     TERMINAL_NOT_FOUND, PURCHASE_NOT_FOUND -> HttpStatus.NOT_FOUND;
             case WALLET_FROZEN, CARD_BLOCKED, CARD_NOT_ACTIVE, TERMINAL_NOT_ACTIVE,

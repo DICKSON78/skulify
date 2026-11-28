@@ -11,6 +11,7 @@ import com.skulify.pocketmoney.common.PocketMoneyErrorCode;
 import com.skulify.pocketmoney.common.PocketMoneyException;
 import com.skulify.pocketmoney.common.PocketMoneyHashes;
 import com.skulify.pocketmoney.ledger.LedgerEntryRepository;
+import com.skulify.pocketmoney.ledger.LedgerReversalService;
 import com.skulify.pocketmoney.wallet.OpenWalletCommand;
 import com.skulify.pocketmoney.wallet.PmWallet;
 import com.skulify.pocketmoney.wallet.TopUpCommand;
@@ -41,6 +42,7 @@ class PocketMoneyPurchaseFlowTest {
     @Autowired private WalletService walletService;
     @Autowired private WalletRepository walletRepository;
     @Autowired private LedgerEntryRepository ledgerEntries;
+    @Autowired private LedgerReversalService reversals;
     @Autowired private PocketMoneyPurchaseService purchaseService;
 
     private UUID tenantId;
@@ -109,6 +111,39 @@ class PocketMoneyPurchaseFlowTest {
     }
 
     @Test
+    void reversalPostsBalancedCorrectionAndCannotBeRepeated() {
+        PurchaseRequest request = new PurchaseRequest(
+                studentId, cardUid, terminalCode, deviceKey, 2_000L, "Mandazi and chai",
+                false, "tap-reverse", Instant.now());
+        PurchaseResponse purchase = purchaseService.purchase(request, "flow-purchase-reverse");
+        UUID originalEntryId = ledgerEntries
+                .findByReferenceIdOrderByCreatedAtAsc(purchase.referenceId())
+                .get(0)
+                .getId();
+        int entriesBefore = ledgerEntries.findByWalletIdOrderByCreatedAtAsc(walletId).size();
+        authenticateAsAdmin();
+
+        var reversal = reversals.reverse(originalEntryId, "Register correction", "flow-reversal-001");
+        assertFalse(reversal.replayed());
+        assertEquals(9_800L, walletRepository.findById(walletId).orElseThrow().getBalance());
+        assertEquals(9_800L, ledgerEntries.sumSignedByWallet(walletId));
+        // Two balanced REVERSAL rows are posted; only the wallet leg carries the
+        // wallet id, so the wallet-scoped view grows by one.
+        assertEquals(2, ledgerEntries.findByReferenceIdOrderByCreatedAtAsc(reversal.referenceId()).size());
+        assertEquals(entriesBefore + 1, ledgerEntries.findByWalletIdOrderByCreatedAtAsc(walletId).size());
+
+        var replay = reversals.reverse(originalEntryId, "Register correction", "flow-reversal-001");
+        assertTrue(replay.replayed());
+        assertEquals(9_800L, walletRepository.findById(walletId).orElseThrow().getBalance());
+        assertEquals(entriesBefore + 1, ledgerEntries.findByWalletIdOrderByCreatedAtAsc(walletId).size());
+
+        PocketMoneyException duplicate = assertThrows(
+                PocketMoneyException.class,
+                () -> reversals.reverse(originalEntryId, "Second correction", "flow-reversal-002"));
+        assertEquals(PocketMoneyErrorCode.DUPLICATE_REQUEST, duplicate.code());
+    }
+
+    @Test
     void wrongDeviceKeyNeverReachesTheLedger() {
         PurchaseRequest request = new PurchaseRequest(
                 studentId, cardUid, terminalCode, "WRONG-KEY", 1_000L, "Book",
@@ -160,7 +195,7 @@ class PocketMoneyPurchaseFlowTest {
                 tenantId,
                 walletId,
                 PocketMoneyHashes.identifier(cardUid),
-                cardUid,
+                PocketMoneyHashes.maskedLabel(PocketMoneyHashes.identifier(cardUid)),
                 now,
                 now,
                 now);
@@ -223,6 +258,13 @@ class PocketMoneyPurchaseFlowTest {
     private void authenticate() {
         AuthenticatedUser user = new AuthenticatedUser(
                 cashierId, tenantId, "cashier", "Cashier", Set.of(Role.CASHIER), false);
+        SecurityContextHolder.getContext().setAuthentication(
+                new UsernamePasswordAuthenticationToken(user, null, Set.of()));
+    }
+
+    private void authenticateAsAdmin() {
+        AuthenticatedUser user = new AuthenticatedUser(
+                UUID.randomUUID(), tenantId, "admin", "Admin", Set.of(Role.TENANT_ADMIN), false);
         SecurityContextHolder.getContext().setAuthentication(
                 new UsernamePasswordAuthenticationToken(user, null, Set.of()));
     }

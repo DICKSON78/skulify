@@ -36,6 +36,10 @@ public class PmLedgerEntry {
     @Column(name = "reference_id", nullable = false, updatable = false)
     private UUID referenceId;
 
+    /** The immutable entry this correction reverses, when the type is REVERSAL. */
+    @Column(name = "reversal_of", updatable = false)
+    private UUID reversalOf;
+
     @Enumerated(EnumType.STRING)
     @Column(name = "type", nullable = false, length = 30, updatable = false)
     private LedgerEntryType type;

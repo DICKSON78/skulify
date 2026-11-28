@@ -42,6 +42,7 @@ skulify:
     refund-window-minutes: 30
     daily-cash-limit: 50000
     reconciliation-cron: '0 30 2 * * *'
+    webhook-secret: ${SKULIFY_POCKET_WEBHOOK_SECRET:LocalPocketWebhook123!}
 
 management:
   endpoints:
