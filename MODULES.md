@@ -263,7 +263,7 @@ Admins and registrars own planning and result actions; teachers may upload marks
 | `/store-pos` | `RetailStorePos.tsx` | Camera/manual barcode scan, `/` and `F2` shortcuts, active discount picker, stock/expiry basket warnings, card checkout, and 80 mm receipt with print/preview/download/return |
 | `/operations-hub` | `OperationsHub.tsx` | Summary, quick links, approve requests, complete tasks |
 | `/timetable-generator` | `TimetableGenerator.tsx` | Choose class, days, and periods; generate a clash-free timetable |
-| `/marks-upload` | `MarksUpload.tsx` | Subject marks upload, class-teacher submission/arrange/approve panel with ranked positions, spreadsheet import |
+| `/marks-upload` | `MarksUpload.tsx` | Five tabs — Marks entry, Review submissions, Class positions, Spreadsheet import, Grade history. Tables use the shared `re-table` shell with value-aware icons and centred empty states. |
 | `/duty-roster` | `DutyRoster.tsx` | Generate teacher duty rotations, cancel duties, decide leave requests |
 | `/results-planning` | `ResultsPlanning.tsx` | Schedule exam papers, prepare drafts, publish class-teacher-approved results, run daily jobs |
 | `/parent-portal` | `ParentPortal.tsx` | All linked child data in tabs: results by term, attendance, cards, letters, fees, timetable |
@@ -275,7 +275,7 @@ The retail screens share a two-column workbench. Barcode scanning uses the brows
 
 All other resources use the existing MTAI-style index cards/tables and create/edit pages. Custom pages reuse the same navy sidebar, palette, and shared CSS classes; no gradients were introduced. Sidebar group names are static section headers; every accessible module link is always visible underneath them, with no collapse state that can hide a module.
 
-The PWA is a hand-written app shell: `manifest.json` and `sw.js` live in both `public/` and the packaged `static/` directory. The cache is `skulify-v19`; it precaches only shell assets and bypasses `/api/` and `/actuator/` so tenant data is never served from the service worker.
+The PWA is a hand-written app shell: `manifest.json` and `sw.js` live in both `public/` and the packaged `static/` directory. The cache is `skulify-v20`; it precaches only shell assets and bypasses `/api/` and `/actuator/` so tenant data is never served from the service worker.
 
 ## Automation
 
@@ -383,6 +383,7 @@ Migration `V13__retail_engine.sql` adds retail suppliers, batches, stock movemen
 - API smoke — sale/replay/receipt/return/reconciliation/wallet ledger verified; replay returns the stored response without a second debit, and the demo wallet balance equals its signed ledger sum.
 - Receipt design check — the on-screen slip, print HTML, preview, and download mirror the POS reference: 80 mm white slip, centered Skulify mark/name/date/`SALES RECEIPT`, dashed metadata rules, `qty x unit` item lines, dotted separators, large `TOTAL TZS`, payment/balance block, and thank-you footer. The verification sale was returned through the normal refund flow.
 - Insufficient-balance checkout — `INSUFFICIENT_FUNDS` opens a flat modal with the backend message, keeps the basket intact, and offers an `Open Pocket Money` shortcut; other checkout errors remain inline notices.
-- Playwright UI check — all six Store & Inventory routes return `200`, no console/page errors, no visible UUIDs, sidebar contains the six expected module links plus all other module links, PWA cache is `skulify-v19`, and `/api/`/`/actuator/` bypass the service worker. A superadmin-specific check confirms the school switcher, `X-Tenant-Id` header, and successful POS preview.
+- Playwright UI check — all six Store & Inventory routes return `200`, no console/page errors, no visible UUIDs, sidebar contains the six expected module links plus all other module links, PWA cache is `skulify-v20`, and `/api/`/`/actuator/` bypass the service worker. A superadmin-specific check confirms the school switcher, `X-Tenant-Id` header, and successful POS preview.
 - Playwright remaining-features check — `/` focuses product search, `F2` focuses checkout, camera/manual barcode fallback adds a product, discount picker reprices, 7-day expiry chips and reorder suggestions show on inventory, PO status filter/detail hide UUIDs, and a reorder query prefills the purchase-order form.
-- Playwright results-workflow check — a class teacher sees only the assigned class, uploads subject marks, clicks **Arrange** to produce ranked `1 / 2` positions, clicks **Approve & send to academic**, academic sees the approved cards and clicks **Publish approved results**, and the parent API/portal expose only `PUBLISHED` cards with the child's class position. Draft and arranged statuses never appear in the parent view.
+- Playwright results-workflow check — a class teacher sees only the assigned class, switches to **Review submissions**, clicks **Arrange** and checks **Class positions** for ranked `1 / 2` rows, then clicks **Approve & send to academic**; academic sees the approved cards and clicks **Publish approved results**, and the parent API/portal expose only `PUBLISHED` cards with the child's class position. Draft and arranged statuses never appear in the parent view.
+- Playwright marks-tabs design check — all five Upload Marks tabs render, switch, hide UUIDs, and use the shared `re-table` shell with value-aware header/cell icons, a titled count header, and a centred icon-above-words empty state.
