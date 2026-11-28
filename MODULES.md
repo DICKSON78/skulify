@@ -250,6 +250,10 @@ Admins and registrars own planning and result actions; teachers may upload marks
 
 All other resources use the existing MTAI-style index cards/tables and create/edit pages. Custom pages reuse the same navy sidebar, palette, and shared CSS classes; no gradients were introduced.
 
+### Navigation
+
+The sidebar now shows nine group links instead of individual module links: Overview, People, Academics, Finance, Library & Lab, Store & Inventory, Operations, Insights, and System. Selecting a group opens its first accessible page. The active group's related modules are shown as a flat, horizontally scrollable tab strip at the top of the content area, so every original route remains available without cluttering the sidebar. Tabs are filtered by the same `canAccess` rules as the sidebar, and active group/tab states are highlighted without shadows, glows, or gradients.
+
 ## Automation
 
 Background jobs are opt-in and disabled by default. Enable with `AUTOMATION_ENABLED=true`. Each job runs once per tenant inside `TenantContext.runAs(...)`, so tenant isolation and auditing stay correct outside HTTP requests.
@@ -354,4 +358,5 @@ Migration `V13__retail_engine.sql` adds retail suppliers, batches, stock movemen
 - API smoke — sale/replay/receipt/return/reconciliation/wallet ledger verified; replay returns the stored response without a second debit.
 - Receipt design check — the on-screen slip and print HTML mirror the POS reference: 80 mm white slip, centered Skulify mark/name/date/`SALES RECEIPT`, dashed metadata rules, `qty x unit` item lines, dotted separators, large `TOTAL TZS`, payment/balance block, and thank-you footer. The verification sale was returned through the normal refund flow and the wallet balance still equals the signed ledger sum.
 - Insufficient-balance checkout — `INSUFFICIENT_FUNDS` opens a flat modal with the backend message, keeps the basket intact, and offers an `Open Pocket Money` shortcut; other checkout errors remain inline notices.
-- Playwright UI check — all six Store & Inventory routes return `200`, no console/page errors, no visible UUIDs, sidebar contains exactly the six expected labels, PWA remains `skulify-v17`, and `/api/`/`/actuator/` bypass the service worker. A superadmin-specific check confirms the school switcher, `X-Tenant-Id` header, and successful POS preview.
+- Playwright UI check — all six Store & Inventory routes return `200`, no console/page errors, no visible UUIDs. The sidebar shows nine group links, the active `Store & Inventory` group is highlighted, and its six modules appear as flat tabs in the content area. PWA remains `skulify-v17`, and `/api/`/`/actuator/` bypass the service worker. A superadmin-specific check confirms the school switcher, `X-Tenant-Id` header, and successful POS preview.
+- Navigation group check — clicking each of the nine sidebar groups opens its first accessible route and exposes exactly the requested module tabs, with the active group highlighted.
