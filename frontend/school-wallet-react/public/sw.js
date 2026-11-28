@@ -1,5 +1,5 @@
 /* Skulify service worker: app-shell offline support, no API caching. */
-const VERSION = 'skulify-v18';
+const VERSION = 'skulify-v19';
 const SHELL_CACHE = `${VERSION}-shell`;
 const ASSET_CACHE = `${VERSION}-assets`;
 

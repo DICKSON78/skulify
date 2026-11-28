@@ -64,7 +64,7 @@ public class AcademicAutomationController {
                 .body(results.marksTemplate(classId, examType, term));
     }
 
-    /** Upload the filled template: marks, ranking, report cards and letters in one pass. */
+    /** Upload the filled template as marks only; ranking and publication stay with the class teacher. */
     @PostMapping(value = "/marks/import", consumes = MediaType.MULTIPART_FORM_DATA_VALUE)
     public Map<String, Object> importMarks(
             @RequestPart("file") MultipartFile file,
@@ -74,7 +74,7 @@ public class AcademicAutomationController {
             @RequestParam(required = false, defaultValue = "TERM 1") String term,
             @RequestParam(required = false, defaultValue = "100") String maxScore,
             @RequestParam(required = false, defaultValue = "true") boolean notify,
-            @RequestParam(required = false, defaultValue = "true") boolean autoResults) {
+            @RequestParam(required = false, defaultValue = "false") boolean autoResults) {
         policy.require("marks-upload", Action.CREATE);
         return results.importMarks(
                 file, classId, subjectId, examType, term, maxScore, notify, autoResults);
@@ -102,6 +102,34 @@ public class AcademicAutomationController {
     public List<ExamSession> schedule(@PathVariable UUID id, @RequestBody Map<String, Object> body) {
         policy.require("exam-sessions", Action.CREATE);
         return service.generateExamSchedule(id, body);
+    }
+
+    /** Scoped see-all view of uploaded subject marks and the current result workflow state. */
+    @GetMapping("/results/context")
+    public Map<String, Object> resultsContext(
+            @RequestParam(required = false) UUID classId,
+            @RequestParam(required = false, defaultValue = "") String examType,
+            @RequestParam(required = false, defaultValue = "") String term) {
+        policy.require("results-submissions", Action.READ);
+        return service.resultsContext(classId, examType, term);
+    }
+
+    @PostMapping("/results/arrange")
+    public Map<String, Object> arrangeResults(@RequestBody Map<String, Object> body) {
+        policy.require("results-arrange", Action.CREATE);
+        return service.arrangeResults(body);
+    }
+
+    @PostMapping("/results/approve")
+    public Map<String, Object> approveResults(@RequestBody Map<String, Object> body) {
+        policy.require("results-approve", Action.CREATE);
+        return service.approveResults(body);
+    }
+
+    @PostMapping("/results/publish")
+    public Map<String, Object> publishApprovedResults(@RequestBody Map<String, Object> body) {
+        policy.require("report-cards", Action.UPDATE);
+        return service.publishApprovedResults(body);
     }
 
     @PostMapping("/results/generate")

@@ -23,8 +23,8 @@ import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.multipart.MultipartFile;
 
 /**
- * Turns a filled marks spreadsheet into graded students, class rankings and
- * parent letters without any extra clicks from the teacher.
+ * Turns a filled marks spreadsheet into graded student marks. Ranking and
+ * publication are deliberately left to the class teacher and academic office.
  */
 @Service
 @Transactional
@@ -69,7 +69,7 @@ public class ResultsAutomationService {
         return csv.toString();
     }
 
-    /** Imports the filled template, grades it, ranks the class and writes letters. */
+    /** Imports the filled template and grades it; optional draft cards only. */
     public Map<String, Object> importMarks(
             MultipartFile file,
             UUID classId,
@@ -122,48 +122,30 @@ public class ResultsAutomationService {
 
         Map<String, Object> result = new LinkedHashMap<>();
         result.put("grades", grades.size());
+        result.put("prepared", 0);
         result.put("ranked", 0);
         result.put("letters", 0);
         result.put("students", List.of());
-        if (!autoResults) {
-            return result;
-        }
+        result.put("status", "AWAITING_CLASS_TEACHER_ARRANGEMENT");
 
-        Exam exam = findOrCreateExam(classId, examType, term);
-        result.put("examId", exam.getId());
-        List<ReportCard> cards = automation.generateReportCards(exam.getId(), classId);
-        cards.forEach(card -> automation.publishReportCard(card.getId()));
-        List<ParentLetter> generated = generateParentLetters(exam.getId(), classId, cards);
-
-        List<Map<String, Object>> ranking = new ArrayList<>();
-        for (ReportCard card : cards) {
-            Student student = em.find(Student.class, card.getStudentId());
-            Map<String, Object> row = new LinkedHashMap<>();
-            row.put("position", card.getPosition());
-            row.put("name", student == null ? "" : name(student));
-            row.put("registrationNo", student == null ? "" : student.getStudentCode());
-            row.put("average", card.getAverage());
-            row.put("grade", card.getGrade());
-            ranking.add(row);
+        // Spreadsheet import still only records marks. The class teacher arranges
+        // positions and sends them to the academic office before publication.
+        if (autoResults) {
+            Exam exam = automation.findOrCreateExam(classId, null, examType, term);
+            result.put("examId", exam.getId());
+            List<ReportCard> cards = automation.generateReportCards(exam.getId(), classId);
+            result.put("prepared", cards.size());
         }
-        ranking.sort(Comparator.comparingInt(row -> (Integer) row.get("position")));
-        result.put("ranked", cards.size());
-        result.put("letters", generated.size());
-        result.put("lettersDetail", generated.stream().map(this::letterView).toList());
-        result.put("students", ranking);
-        result.put("top", ranking.isEmpty() ? null : ranking.get(0));
-        result.put("bottom", ranking.isEmpty() ? null : ranking.get(ranking.size() - 1));
         support.audit("MARKS_IMPORTED", "GRADES", null, Map.of(
                 "classId", String.valueOf(classId),
                 "grades", grades.size(),
-                "cards", cards.size(),
-                "letters", generated.size()));
+                "prepared", result.get("prepared")));
         return result;
     }
 
     /** Regenerates letters for every result card already published for an exam. */
     public List<ParentLetter> generateLetters(UUID examId, UUID classId) {
-        String query = "select r from ReportCard r where r.examId = :examId";
+        String query = "select r from ReportCard r where r.examId = :examId and r.status = 'PUBLISHED'";
         if (classId != null) {
             query += " and r.classId = :classId";
         }
@@ -366,30 +348,7 @@ public class ResultsAutomationService {
     }
 
     private Exam findOrCreateExam(UUID classId, String examType, String term) {
-        String code = "AUTO-" + UUID.nameUUIDFromBytes(
-                        (classId + "|" + examType + "|" + term).getBytes(StandardCharsets.UTF_8))
-                .toString().substring(0, 12);
-        Exam exam = em.createQuery("select e from Exam e where e.code = :code", Exam.class)
-                .setParameter("code", code)
-                .getResultStream()
-                .findFirst()
-                .orElse(null);
-        if (exam == null) {
-            SchoolClass schoolClass = em.find(SchoolClass.class, classId);
-            exam = new Exam();
-            exam.setCode(code);
-            exam.setName((examType == null ? "Assessment" : examType) + " - "
-                    + (schoolClass == null ? "Class" : schoolClass.getName()));
-            exam.setExamType(examType == null || examType.isBlank() ? "TEST" : examType);
-            exam.setTerm(term);
-            exam.setStartDate(TimeValues.now().substring(0, 10));
-            exam.setEndDate(TimeValues.now().substring(0, 10));
-            exam.setStatus("COMPLETED");
-            exam.setRemarks("Generated automatically from an uploaded marks template");
-            em.persist(exam);
-            em.flush();
-        }
-        return exam;
+        return automation.findOrCreateExam(classId, null, examType, term);
     }
 
     private Map<UUID, String> subjectNames() {

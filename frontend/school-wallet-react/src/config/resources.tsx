@@ -1831,7 +1831,7 @@ export const RESOURCE_CONFIGS: Record<string, ResourceConfig> = {
             { key: 'examId', label: 'Exam', type: 'reference', reference: { resource: 'exams', label: labelOf('name', 'code') } },
             { key: 'classId', label: 'Class', type: 'reference', reference: { resource: 'classes', label: classLabel } },
             { key: 'term', label: 'Term' },
-            { key: 'status', label: 'Status', type: 'select', options: ['DRAFT', 'PUBLISHED', 'ARCHIVED'], defaultValue: 'DRAFT' },
+            { key: 'status', label: 'Status', type: 'select', options: ['DRAFT', 'ARRANGED', 'SENT_TO_ACADEMIC', 'PUBLISHED', 'ARCHIVED'], defaultValue: 'DRAFT' },
             { key: 'remarks', label: 'Remarks', type: 'textarea', wide: true },
         ],
     },

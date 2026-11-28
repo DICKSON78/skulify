@@ -157,7 +157,7 @@ class AcademicAutomationIntegrationTest {
     }
 
     @Test
-    void examScheduleAndResultsCanBeGeneratedAndPublished() {
+    void examSchedulePreparesDraftResultsWithoutPublishing() {
         SchoolClass schoolClass = clazz("F2A");
         Subject subject = subject("BIO");
         Teacher teacher = teacher("T5", UUID.randomUUID());
@@ -186,15 +186,157 @@ class AcademicAutomationIntegrationTest {
         assertEquals("DRAFT", cards.get(0).getStatus());
         assertNotNull(cards.get(0).getReference());
 
-        int published = service.publishDueResults();
-        assertEquals(1, published);
-        assertEquals("PUBLISHED", em.find(ReportCard.class, cards.get(0).getId()).getStatus());
+        // A due exam date never bypasses the class-teacher and academic gates.
+        assertEquals(0, service.publishDueResults());
+        assertEquals("DRAFT", em.find(ReportCard.class, cards.get(0).getId()).getStatus());
+    }
 
-        long notifications = em.createQuery(
-                        "select count(n) from NotificationOutbox n where n.relatedResource = 'report-cards'",
+    @Test
+    void classTeacherArrangesAndApprovesBeforeAcademicPublishes() {
+        SchoolClass schoolClass = clazz("F3A");
+        Subject maths = subject("MATH-R");
+        Subject english = subject("ENG-R");
+        UUID classTeacherUserId = UUID.randomUUID();
+        Teacher classTeacher = teacher("T-CT", classTeacherUserId);
+        assignment(classTeacher.getId(), schoolClass.getId(), maths.getId(),
+                TeacherAssignment.Scope.CLASS_TEACHER);
+        Student top = student("R1");
+        Student bottom = student("R2");
+        enrol(top.getId(), schoolClass.getId());
+        enrol(bottom.getId(), schoolClass.getId());
+
+        Exam exam = exam("EX-R", "MID_TERM", "TERM_1");
+
+        // Different subject teachers upload their own marks.
+        login(Set.of(Role.TEACHER), UUID.randomUUID());
+        Teacher mathsTeacher = teacher("T-M", UUID.randomUUID());
+        Teacher englishTeacher = teacher("T-E", UUID.randomUUID());
+        assignment(mathsTeacher.getId(), schoolClass.getId(), maths.getId());
+        assignment(englishTeacher.getId(), schoolClass.getId(), english.getId());
+        login(Set.of(Role.TEACHER), mathsTeacher.getUserId());
+        service.uploadMarks(Map.of(
+                "classId", schoolClass.getId().toString(),
+                "subjectId", maths.getId().toString(),
+                "examType", "MID_TERM",
+                "term", "TERM_1",
+                "entries", List.of(
+                        Map.of("studentId", top.getId().toString(), "score", "90"),
+                        Map.of("studentId", bottom.getId().toString(), "score", "50"))));
+        login(Set.of(Role.TEACHER), englishTeacher.getUserId());
+        service.uploadMarks(Map.of(
+                "classId", schoolClass.getId().toString(),
+                "subjectId", english.getId().toString(),
+                "examType", "MID_TERM",
+                "term", "TERM_1",
+                "entries", List.of(
+                        Map.of("studentId", top.getId().toString(), "score", "80"),
+                        Map.of("studentId", bottom.getId().toString(), "score", "60"))));
+
+        // Class teacher sees only the assigned class and arranges ranked positions.
+        login(Set.of(Role.CLASS_TEACHER), classTeacherUserId);
+        Map<String, Object> context = service.resultsContext(
+                schoolClass.getId(), "MID_TERM", "TERM_1");
+        assertEquals(1, ((List<?>) context.get("classes")).size());
+        assertEquals(2, ((List<?>) context.get("submissions")).size());
+
+        Map<String, Object> arranged = service.arrangeResults(Map.of(
+                "classId", schoolClass.getId().toString(),
+                "examId", exam.getId().toString(),
+                "examType", "MID_TERM",
+                "term", "TERM_1"));
+        assertEquals(2, arranged.get("arranged"));
+        @SuppressWarnings("unchecked")
+        List<ReportCard> cards = (List<ReportCard>) arranged.get("cards");
+        assertEquals(top.getId(), cards.get(0).getStudentId());
+        assertEquals(bottom.getId(), cards.get(1).getStudentId());
+        assertEquals(1, cards.get(0).getPosition());
+        assertEquals(2, cards.get(0).getClassSize());
+        assertEquals(ReportCard.STATUS_ARRANGED, cards.get(0).getStatus());
+
+        // Parents still cannot see the arranged card.
+        assertEquals(ReportCard.STATUS_ARRANGED,
+                em.find(ReportCard.class, cards.get(0).getId()).getStatus());
+
+        Map<String, Object> sent = service.approveResults(Map.of(
+                "classId", schoolClass.getId().toString(),
+                "examId", exam.getId().toString()));
+        assertEquals(2, sent.get("sent"));
+        assertEquals(ReportCard.STATUS_SENT_TO_ACADEMIC,
+                em.find(ReportCard.class, cards.get(0).getId()).getStatus());
+
+        long notices = em.createQuery(
+                        "select count(n) from NotificationOutbox n where n.recipient = 'ACADEMIC_MASTER'",
                         Long.class)
                 .getSingleResult();
-        assertTrue(notifications > 0);
+        assertTrue(notices > 0);
+
+        // Academic publishes explicitly; only then is the card visible to parents.
+        login(Set.of(Role.ACADEMIC_MASTER), UUID.randomUUID());
+        Map<String, Object> published = service.publishApprovedResults(Map.of(
+                "examId", exam.getId().toString(),
+                "classId", schoolClass.getId().toString()));
+        assertEquals(2, published.get("published"));
+        assertEquals(ReportCard.STATUS_PUBLISHED,
+                em.find(ReportCard.class, cards.get(0).getId()).getStatus());
+        assertNotNull(em.find(ReportCard.class, cards.get(0).getId()).getPublishedAt());
+    }
+
+    @Test
+    void publishingDraftOrArrangedResultsIsRejected() {
+        SchoolClass schoolClass = clazz("F4A");
+        Subject subject = subject("SCI-R");
+        UUID classTeacherUserId = UUID.randomUUID();
+        Teacher classTeacher = teacher("T-CT2", classTeacherUserId);
+        assignment(classTeacher.getId(), schoolClass.getId(), subject.getId(),
+                TeacherAssignment.Scope.CLASS_TEACHER);
+        Student student = student("R3");
+        enrol(student.getId(), schoolClass.getId());
+        Exam exam = exam("EX-R2", "FINAL", "TERM_2");
+        service.uploadMarks(Map.of(
+                "classId", schoolClass.getId().toString(),
+                "subjectId", subject.getId().toString(),
+                "examType", "FINAL",
+                "term", "TERM_2",
+                "entries", List.of(Map.of("studentId", student.getId().toString(), "score", "70"))));
+
+        login(Set.of(Role.CLASS_TEACHER), classTeacherUserId);
+        ApiException notArranged = assertThrows(ApiException.class,
+                () -> service.approveResults(Map.of(
+                        "classId", schoolClass.getId().toString(),
+                        "examId", exam.getId().toString())));
+        assertEquals("ARRANGE_REQUIRED", notArranged.getCode());
+
+        service.arrangeResults(Map.of(
+                "classId", schoolClass.getId().toString(),
+                "examId", exam.getId().toString(),
+                "examType", "FINAL",
+                "term", "TERM_2"));
+
+        login(Set.of(Role.ACADEMIC_MASTER), UUID.randomUUID());
+        ApiException notApproved = assertThrows(ApiException.class,
+                () -> service.publishApprovedResults(Map.of(
+                        "examId", exam.getId().toString(),
+                        "classId", schoolClass.getId().toString())));
+        assertEquals("NO_APPROVED_RESULTS", notApproved.getCode());
+    }
+
+    @Test
+    void subjectTeacherCannotArrangeOrPublishResults() {
+        SchoolClass schoolClass = clazz("F5A");
+        Subject subject = subject("HIS-R");
+        UUID teacherUserId = UUID.randomUUID();
+        Teacher teacherRecord = teacher("T-SUB", teacherUserId);
+        assignment(teacherRecord.getId(), schoolClass.getId(), subject.getId());
+        login(Set.of(Role.TEACHER), teacherUserId);
+
+        ApiException arrange = assertThrows(ApiException.class,
+                () -> service.arrangeResults(Map.of("classId", schoolClass.getId().toString())));
+        assertEquals("NO_ASSIGNED_CLASS", arrange.getCode());
+
+        ApiException publish = assertThrows(ApiException.class,
+                () -> service.publishApprovedResults(Map.of(
+                        "examId", UUID.randomUUID().toString())));
+        assertEquals("APPROVAL_REQUIRED", publish.getCode());
     }
 
     @Test
@@ -262,11 +404,16 @@ class AcademicAutomationIntegrationTest {
     }
 
     private TeacherAssignment assignment(UUID teacherId, UUID classId, UUID subjectId) {
+        return assignment(teacherId, classId, subjectId, TeacherAssignment.Scope.SUBJECT_TEACHER);
+    }
+
+    private TeacherAssignment assignment(
+            UUID teacherId, UUID classId, UUID subjectId, TeacherAssignment.Scope scope) {
         TeacherAssignment assignment = new TeacherAssignment();
         assignment.setTeacherId(teacherId);
         assignment.setClassId(classId);
         assignment.setSubjectId(subjectId);
-        assignment.setScope(TeacherAssignment.Scope.SUBJECT_TEACHER);
+        assignment.setScope(scope);
         assignment.setStatus(TeacherAssignment.Status.ACTIVE);
         em.persist(assignment);
         em.flush();

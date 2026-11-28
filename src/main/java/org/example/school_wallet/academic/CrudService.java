@@ -382,7 +382,12 @@ public class CrudService {
                 ? cb.equal(studentRoot.get("userId"), user.id())
                 : cb.equal(studentRoot.get("guardianUserId"), user.id());
         subquery.select(studentRoot.get("id")).where(owner);
-        return root.get("studentId").in(subquery);
+        Predicate owned = root.get("studentId").in(subquery);
+        if (ReportCard.class.equals(type)) {
+            // Guardians only ever receive results after the academic office publishes them.
+            return cb.and(owned, cb.equal(root.get("status"), ReportCard.STATUS_PUBLISHED));
+        }
+        return owned;
     }
 
     private void requireVisible(TenantOwnedEntity entity) {
@@ -401,6 +406,10 @@ public class CrudService {
                     && (user.id().equals(student.getUserId())
                         || user.id().equals(student.getGuardianUserId()));
         } else {
+            visible = false;
+        }
+        if (visible && entity instanceof ReportCard card
+                && !ReportCard.STATUS_PUBLISHED.equals(card.getStatus())) {
             visible = false;
         }
         if (!visible) {

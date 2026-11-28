@@ -644,6 +644,20 @@ export const academicsApi = {
         request<T>(`/academics/exams/${examId}/schedule`, withBody('POST', body)),
     generateResults: <T>(body: Record<string, unknown>) =>
         request<T>('/academics/results/generate', withBody('POST', body)),
+    resultsContext: <T>(params: { classId?: string; examType?: string; term?: string } = {}) => {
+        const query = new URLSearchParams();
+        if (params.classId) query.set('classId', params.classId);
+        if (params.examType) query.set('examType', params.examType);
+        if (params.term) query.set('term', params.term);
+        const suffix = query.toString();
+        return request<T>(`/academics/results/context${suffix ? `?${suffix}` : ''}`);
+    },
+    arrangeResults: <T>(body: Record<string, unknown>) =>
+        request<T>('/academics/results/arrange', withBody('POST', body)),
+    approveResults: <T>(body: Record<string, unknown>) =>
+        request<T>('/academics/results/approve', withBody('POST', body)),
+    publishApprovedResults: <T>(body: Record<string, unknown>) =>
+        request<T>('/academics/results/publish', withBody('POST', body)),
     publishResult: <T>(cardId: string) =>
         request<T>(`/academics/results/${cardId}/publish`, withBody('POST', {})),
     runDaily: <T>() => request<T>('/academics/automation/daily', withBody('POST', {})),

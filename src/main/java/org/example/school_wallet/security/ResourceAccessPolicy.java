@@ -37,6 +37,9 @@ public class ResourceAccessPolicy {
     private static final Set<String> LEARNING_WRITES = Set.of("attendance", "grades", "lab-sessions");
     /** Pseudo-resources guarded by domain services, never by generic CRUD. */
     private static final Set<String> TEACHER_ACTIONS = Set.of("marks-upload");
+    /** Teachers review uploaded marks; only class teachers may arrange and forward results. */
+    private static final Set<String> RESULTS_REVIEW = Set.of("results-submissions");
+    private static final Set<String> CLASS_RESULT_ACTIONS = Set.of("results-arrange", "results-approve");
     private static final Set<String> ADMIN_ACTIONS = Set.of(
             "timetable-generate", "duty-generate", "exam-schedule", "results-generate",
             "academic-automation", "online-tests", "test-attempts", "parent-letters");
@@ -92,6 +95,18 @@ public class ResourceAccessPolicy {
         if (user.roles().contains(Role.SUPER_ADMIN)
                 || user.roles().contains(Role.TENANT_ADMIN)) {
             return true;
+        }
+
+        // The result workflow is staged: class teachers arrange and forward,
+        // academic staff publish. These actions deliberately do not grant
+        // generic report-card write access.
+        if (RESULTS_REVIEW.contains(resource)) {
+            return action == Action.READ
+                    && (isAdmin(user) || user.roles().contains(Role.ACADEMIC_MASTER) || isTeacher(user));
+        }
+        if (CLASS_RESULT_ACTIONS.contains(resource)) {
+            return action == Action.CREATE
+                    && (isAdmin(user) || user.roles().contains(Role.CLASS_TEACHER));
         }
 
         if (isAdmin(user)) {

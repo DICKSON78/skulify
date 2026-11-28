@@ -313,7 +313,11 @@ export default function ParentPortal() {
     const studentName = label(student.name);
     const attendance = overview?.attendance ?? {};
     const fees = overview?.fees ?? {};
-    const cards = rows(overview?.reportCards);
+    // The backend already filters to PUBLISHED; keep the guard here so a stale
+    // payload can never expose an unapproved class position.
+    const cards = rows(overview?.reportCards).filter(
+        (card) => text(card.status) === 'PUBLISHED',
+    );
     const bestCard = cards.reduce<Row | null>(
         (best, card) => (best && num(best.average) >= num(card.average) ? best : card),
         null,
@@ -530,7 +534,7 @@ export default function ParentPortal() {
                                         icon="Medal"
                                         progress={positionProgress}
                                         tone="violet"
-                                        footer="Term ranking snapshot"
+                                        footer="Published class position"
                                     />
                                 </div>
 
@@ -635,7 +639,7 @@ export default function ParentPortal() {
                                         {(overview?.gradesByTerm ?? []).length === 0 && (
                                             <FormCard title="No subject results yet" icon="Info">
                                                 <p className="text-sm text-gray-600">
-                                                    Results appear here as soon as your child's teacher uploads marks.
+                                                    Published results appear here after the class teacher arranges positions and the academic office approves them.
                                                 </p>
                                             </FormCard>
                                         )}

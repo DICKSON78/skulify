@@ -2,6 +2,7 @@ import TableIcon from '../components/TableIcon';
 import TableEmptyState from '../components/TableEmptyState';
 import Icon from '../components/Icon';
 import { useCallback, useEffect, useState } from 'react';
+import { useAuth } from '../auth/AuthContext';
 import Layout from '../components/Layout';
 import PageHeader from '../components/PageHeader';
 import { FormCard, Notice, StatTile, text } from '../components/ModuleUi';
@@ -14,7 +15,30 @@ const message = (reason: unknown): string =>
 
 const today = () => new Date().toISOString().slice(0, 10);
 
+const statusLabel = (value: unknown): string => {
+    const status = text(value);
+    if (status === 'ARRANGED') return 'Arranged';
+    if (status === 'SENT_TO_ACADEMIC') return 'Sent for publication';
+    if (status === 'PUBLISHED') return 'Published';
+    if (status === 'UPLOADED') return 'Uploaded';
+    return text(value || 'Draft');
+};
+
+const statusClass = (value: unknown): string => {
+    const status = text(value);
+    if (status === 'PUBLISHED') return 'badge badge-success';
+    if (status === 'SENT_TO_ACADEMIC') return 'badge badge-warning';
+    if (status === 'ARRANGED') return 'badge badge-info';
+    return 'badge badge-primary';
+};
+
 export default function ResultsPlanning() {
+    const { user } = useAuth();
+    const roles = user?.roles ?? [];
+    const isAcademic =
+        roles.includes('ACADEMIC_MASTER')
+        || roles.some((role) => ['HEAD_TEACHER', 'HEAD_MASTER', 'SECOND_MASTER', 'REGISTRAR', 'TENANT_ADMIN', 'SUPER_ADMIN'].includes(role));
+
     const [summary, setSummary] = useState<Row | null>(null);
     const [exams, setExams] = useState<Row[]>([]);
     const [classes, setClasses] = useState<Row[]>([]);
@@ -30,18 +54,16 @@ export default function ResultsPlanning() {
     const load = useCallback(() => {
         Promise.all([
             academicsApi.summary<Row>(),
-            api.list<Row>('exams', 0, 100, ''),
-            api.list<Row>('classes', 0, 100, ''),
-            api.list<Row>('report-cards', 0, 100, ''),
+            academicsApi.resultsContext<Row>(),
             api.list<Row>('exam-sessions', 0, 100, ''),
         ])
-            .then(([summaryData, examPage, classPage, cardPage, sessionPage]) => {
+            .then(([summaryData, context, sessionPage]) => {
                 setSummary(summaryData);
-                setExams(examPage.content);
-                setClasses(classPage.content);
-                setCards(cardPage.content);
+                setExams(Array.isArray(context.exams) ? (context.exams as Row[]) : []);
+                setClasses(Array.isArray(context.classes) ? (context.classes as Row[]) : []);
+                setCards(Array.isArray(context.cards) ? (context.cards as Row[]) : []);
                 setSessions(sessionPage.content);
-                setExamId((current) => current || examPage.content[0]?.id?.toString() || '');
+                setExamId((current) => current || text((context.exams as Row[] | undefined)?.[0]?.id));
             })
             .catch((reason) => setError(message(reason)));
     }, []);
@@ -69,7 +91,17 @@ export default function ResultsPlanning() {
                     examId,
                     ...(classId ? { classId } : {}),
                 }),
-            'Report cards generated from uploaded marks.',
+            'Draft report cards prepared from uploaded marks.',
+        );
+
+    const publishApproved = () =>
+        run(
+            () =>
+                academicsApi.publishApprovedResults({
+                    examId,
+                    ...(classId ? { classId } : {}),
+                }),
+            'Approved results published and guardians notified.',
         );
 
     const schedule = () =>
@@ -87,7 +119,7 @@ export default function ResultsPlanning() {
             <div className="space-y-4">
                 <PageHeader
                     title="Results & Exam Planning"
-                    subtitle="Schedule exam papers, generate ranked results and publish report cards"
+                    subtitle="Schedule papers, review class-teacher approved results and publish them to parents"
                     icon="Medal"
                 />
                 <Notice error={error} success={success} />
@@ -95,8 +127,8 @@ export default function ResultsPlanning() {
                 <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
                     <StatTile label="Exams" value={text(summary?.exams)} icon="ClipboardText" tone="primary" footer="Scheduled this term" />
                     <StatTile label="Papers scheduled" value={text(summary?.examSessions)} icon="CalendarBlank" tone="info" footer="Timetabled exam sessions" />
-                    <StatTile label="Report cards" value={text(summary?.reportCards)} icon="Medal" tone="success" footer="Published for this term" />
-                    <StatTile label="Draft results" value={text(summary?.draftResults)} icon="Exam" tone="warning" footer="Awaiting publication" />
+                    <StatTile label="Awaiting publication" value={text(summary?.awaitingPublication ?? 0)} icon="Hourglass" tone="warning" footer="Sent by class teachers" />
+                    <StatTile label="Published results" value={text(summary?.publishedResults ?? 0)} icon="Certificate" tone="success" footer="Visible to parents" />
                 </div>
 
                 <FormCard title="Plan an exam" icon="CalendarBlank">
@@ -128,35 +160,54 @@ export default function ResultsPlanning() {
                     </div>
                 </FormCard>
 
-                <FormCard title="Generate results" icon="MagicWand">
-                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                        <label className="block">
-                            <span className="form-label">Exam</span>
-                            <select className="form-input w-full" value={examId} onChange={(event) => setExamId(event.target.value)}>
-                                <option value="">Choose an exam...</option>
-                                {exams.map((row) => (
-                                    <option key={text(row.id)} value={text(row.id)}>
-                                        {text(row.name) || text(row.code)}
-                                    </option>
-                                ))}
-                            </select>
-                        </label>
-                        <label className="block">
-                            <span className="form-label">Class (optional — all when blank)</span>
-                            <select className="form-input w-full" value={classId} onChange={(event) => setClassId(event.target.value)}>
-                                <option value="">All classes</option>
-                                {classes.map((row) => (
-                                    <option key={text(row.id)} value={text(row.id)}>
-                                        {text(row.name) || text(row.code)}
-                                    </option>
-                                ))}
-                            </select>
-                        </label>
-                    </div>
-                    <button type="button" disabled={!examId} onClick={() => void generate()} className="btn-primary mt-4">
-                        <Icon name="Medal" size={18} className="mr-2" /> Generate report cards
-                    </button>
-                </FormCard>
+                {isAcademic ? (
+                    <FormCard title="Approve publication" icon="Certificate">
+                        <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+                            <label className="block">
+                                <span className="form-label">Exam</span>
+                                <select className="form-input w-full" value={examId} onChange={(event) => setExamId(event.target.value)}>
+                                    <option value="">Choose an exam...</option>
+                                    {exams.map((row) => (
+                                        <option key={text(row.id)} value={text(row.id)}>
+                                            {text(row.name) || text(row.code)}
+                                        </option>
+                                    ))}
+                                </select>
+                            </label>
+                            <label className="block">
+                                <span className="form-label">Class (optional)</span>
+                                <select className="form-input w-full" value={classId} onChange={(event) => setClassId(event.target.value)}>
+                                    <option value="">All approved classes</option>
+                                    {classes.map((row) => (
+                                        <option key={text(row.id)} value={text(row.id)}>
+                                            {text(row.name) || text(row.code)}
+                                        </option>
+                                    ))}
+                                </select>
+                            </label>
+                            <div className="flex items-end gap-3">
+                                <button type="button" disabled={!examId} onClick={() => void publishApproved()} className="btn-primary flex-1 justify-center">
+                                    <Icon name="PaperPlaneTilt" size={18} className="mr-2" /> Publish approved results
+                                </button>
+                            </div>
+                        </div>
+                        <p className="mt-3 text-sm text-gray-600">
+                            Draft cards can be prepared here, but parents only see results after a
+                            class teacher arranges and forwards them for publication.
+                        </p>
+                        <button type="button" disabled={!examId} onClick={() => void generate()} className="btn-outline mt-3">
+                            <Icon name="Medal" size={18} className="mr-2" /> Generate draft report cards
+                        </button>
+                    </FormCard>
+                ) : (
+                    <FormCard title="Result workflow" icon="Medal">
+                        <p className="text-sm text-gray-600">
+                            Subject teachers upload marks. Your class teacher arranges the class
+                            positions and sends them to the academic office. The academic office
+                            publishes the final positions for parents.
+                        </p>
+                    </FormCard>
+                )}
 
                 <FormCard title="Scheduled papers" icon="CalendarCheck">
                     <div className="overflow-x-auto">
@@ -206,13 +257,13 @@ export default function ResultsPlanning() {
                                 {cards.slice(0, 20).map((row) => (
                                     <tr key={text(row.id)} className="border-t border-gray-100">
                                         <td className="py-2 pr-4 font-mono text-xs"><div className="table-cell-content"><TableIcon label="Reference" value={row.reference} /><span className="min-w-0">{text(row.reference)}</span></div></td>
-                                        <td className="py-2 pr-4"><div className="table-cell-content"><TableIcon label="Student" value={row.studentName || row.studentId} /><span className="min-w-0">{text(row.studentName) || text(row.studentId).slice(0, 8)}</span></div></td>
+                                        <td className="py-2 pr-4"><div className="table-cell-content"><TableIcon label="Student" value={row.studentName} /><span className="min-w-0">{text(row.studentName)}</span></div></td>
                                         <td className="py-2 pr-4 font-semibold"><div className="table-cell-content"><TableIcon label="Average" value={row.average} /><span className="min-w-0">{text(row.average)}</span></div></td>
                                         <td className="py-2 pr-4"><div className="table-cell-content"><TableIcon label="Grade" value={row.grade} /><span className="min-w-0"><span className="badge badge-info">{text(row.grade)}</span></span></div></td>
                                         <td className="py-2 pr-4"><div className="table-cell-content"><TableIcon label="Position" value={row.position} /><span className="min-w-0">{text(row.position)} / {text(row.classSize)}</span></div></td>
-                                        <td className="py-2 pr-4"><div className="table-cell-content"><TableIcon label="Status" value={row.status} /><span className="min-w-0"><span className="badge badge-primary">{text(row.status)}</span></span></div></td>
+                                        <td className="py-2 pr-4"><div className="table-cell-content"><TableIcon label="Status" value={row.status} /><span className="min-w-0"><span className={statusClass(row.status)}>{statusLabel(row.status)}</span></span></div></td>
                                         <td className="py-2"><div className="table-cell-content"><TableIcon name="ListChecks" /><span className="min-w-0">
-                                            {text(row.status) === 'DRAFT' && (
+                                            {isAcademic && text(row.status) === 'SENT_TO_ACADEMIC' && (
                                                 <button
                                                     type="button"
                                                     className="text-xs font-semibold text-primary hover:underline"
@@ -239,8 +290,9 @@ export default function ResultsPlanning() {
 
                 <FormCard title="Automation controls" icon="Robot">
                     <p className="text-sm text-gray-600">
-                        Run the full daily school automation now: publish due results, send duty and exam
-                        reminders, escalate overdue tasks and prepare tomorrow's staff roll call.
+                        Run the daily school automation now: send duty and exam reminders, escalate
+                        overdue tasks and prepare the staff roll call. Result publication always
+                        requires class-teacher approval and an academic decision.
                     </p>
                     <button
                         type="button"

@@ -2,6 +2,7 @@ package org.example.school_wallet.operations;
 
 import jakarta.persistence.EntityManager;
 import java.math.BigDecimal;
+import java.nio.charset.StandardCharsets;
 import java.time.LocalDate;
 import java.time.LocalTime;
 import java.util.ArrayList;
@@ -30,13 +31,16 @@ import org.example.school_wallet.common.error.Errors;
 import org.example.school_wallet.common.time.TimeValues;
 import org.example.school_wallet.security.AuthenticatedUser;
 import org.example.school_wallet.security.CurrentUser;
+import org.example.school_wallet.security.ResourceAccessPolicy;
+import org.example.school_wallet.user.Role;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 /**
  * Turns the flat academic records into real school workflows: generated lesson
- * timetables, bulk marks entry, teacher duty rosters, exam scheduling, result
- * cards and the daily jobs that keep them moving without manual follow-up.
+ * timetables, bulk marks entry, teacher duty rosters, exam scheduling, the
+ * staged class-result workflow, and the daily jobs that keep school life moving.
+ * Publication always needs an explicit class-teacher and academic decision.
  */
 @Service
 @Transactional
@@ -57,18 +61,21 @@ public class AcademicAutomationService {
     private final AcademicWorkflowService workflow;
     private final GradingService grading;
     private final NotificationService notifications;
+    private final ResourceAccessPolicy policy;
 
     public AcademicAutomationService(
             EntityManager em,
             OperationsSupport support,
             AcademicWorkflowService workflow,
             GradingService grading,
-            NotificationService notifications) {
+            NotificationService notifications,
+            ResourceAccessPolicy policy) {
         this.em = em;
         this.support = support;
         this.workflow = workflow;
         this.grading = grading;
         this.notifications = notifications;
+        this.policy = policy;
     }
 
     // ------------------------------------------------------------------
@@ -213,6 +220,260 @@ public class AcademicAutomationService {
         support.audit("MARKS_UPLOADED", "GRADES", null,
                 Map.of("count", saved.size(), "examType", examType, "classId", classId.toString()));
         return saved;
+    }
+
+    // ------------------------------------------------------------------
+    // Class result workflow: upload -> arrange -> forward -> publish
+    // ------------------------------------------------------------------
+
+    /**
+     * One scoped payload for the marks and result workflow. Subject teachers see
+     * the classes they teach, class teachers see their classes, and academic
+     * staff see the whole school. No draft result is exposed to guardians here.
+     */
+    public Map<String, Object> resultsContext(UUID classId, String examType, String term) {
+        String type = support.text(examType);
+        String termValue = support.text(term);
+        List<SchoolClass> classes = accessibleClasses(false);
+        List<Subject> subjects = em.createQuery(
+                        "select s from Subject s where s.status = 'ACTIVE' order by s.code", Subject.class)
+                .getResultList();
+        List<Exam> exams = em.createQuery(
+                        "select e from Exam e order by e.createdAt desc", Exam.class)
+                .getResultList();
+        Map<UUID, Exam> examsById = new LinkedHashMap<>();
+        exams.forEach(exam -> examsById.put(exam.getId(), exam));
+
+        Map<String, Object> result = new LinkedHashMap<>();
+        result.put("classes", classes.stream().map(this::classView).toList());
+        result.put("subjects", subjects.stream().map(this::subjectView).toList());
+        result.put("exams", exams.stream().map(this::examView).toList());
+
+        SchoolClass selected = resolveClass(classes, classId);
+        result.put("selectedClassId", selected == null ? "" : selected.getId().toString());
+        if (selected == null) {
+            result.put("students", List.of());
+            result.put("enrolments", List.of());
+            result.put("grades", List.of());
+            result.put("submissions", List.of());
+            result.put("cards", List.of());
+            return result;
+        }
+
+        UUID selectedId = selected.getId();
+        List<Enrolment> enrolments = em.createQuery(
+                        """
+                        select e from Enrolment e
+                        where e.classId = :classId and e.status = 'ACTIVE'
+                        order by e.enrolmentDate
+                        """,
+                        Enrolment.class)
+                .setParameter("classId", selectedId)
+                .getResultList();
+        List<UUID> studentIds = enrolments.stream()
+                .map(Enrolment::getStudentId)
+                .filter(java.util.Objects::nonNull)
+                .distinct()
+                .toList();
+        List<Student> students = studentIds.isEmpty()
+                ? List.of()
+                : em.createQuery(
+                        "select s from Student s where s.id in :ids order by s.firstName, s.lastName",
+                        Student.class)
+                        .setParameter("ids", studentIds)
+                        .getResultList();
+        Map<UUID, String> studentNames = new LinkedHashMap<>();
+        students.forEach(student -> studentNames.put(
+                student.getId(), (student.getFirstName() + " " + student.getLastName()).trim()));
+
+        List<GradeRecord> grades = gradeRecords(studentIds, type, termValue);
+        result.put("students", students.stream().map(student -> {
+            Map<String, Object> row = new LinkedHashMap<>();
+            row.put("id", student.getId());
+            row.put("studentCode", student.getStudentCode());
+            row.put("name", studentNames.get(student.getId()));
+            return row;
+        }).toList());
+        result.put("enrolments", enrolments.stream().map(enrolment -> {
+            Map<String, Object> row = new LinkedHashMap<>();
+            row.put("id", enrolment.getId());
+            row.put("studentId", enrolment.getStudentId());
+            row.put("classId", enrolment.getClassId());
+            row.put("status", enrolment.getStatus());
+            return row;
+        }).toList());
+        result.put("grades", grades.stream().map(this::gradeView).toList());
+
+        Map<UUID, String> subjectNames = new LinkedHashMap<>();
+        subjects.forEach(subject -> subjectNames.put(
+                subject.getId(), subject.getName() == null ? subject.getCode() : subject.getName()));
+        Map<UUID, String> teacherNames = teacherNames();
+
+        List<Map<String, Object>> cards = em.createQuery(
+                        "select r from ReportCard r where r.classId = :classId order by r.createdAt desc",
+                        ReportCard.class)
+                .setParameter("classId", selectedId)
+                .getResultList().stream()
+                .filter(card -> matchesAssessment(examsById.get(card.getExamId()), type, termValue))
+                .map(card -> {
+                    Exam exam = examsById.get(card.getExamId());
+                    Map<String, Object> row = new LinkedHashMap<>();
+                    row.put("id", card.getId());
+                    row.put("reference", card.getReference());
+                    row.put("studentId", card.getStudentId());
+                    row.put("studentName", studentNames.getOrDefault(card.getStudentId(), "Student"));
+                    row.put("examId", card.getExamId());
+                    row.put("examName", exam == null ? "Assessment" : exam.getName());
+                    row.put("examType", exam == null ? null : exam.getExamType());
+                    row.put("term", card.getTerm());
+                    row.put("totalScore", card.getTotalScore());
+                    row.put("maxScore", card.getMaxScore());
+                    row.put("average", card.getAverage());
+                    row.put("grade", card.getGrade());
+                    row.put("position", card.getPosition());
+                    row.put("classSize", card.getClassSize());
+                    row.put("status", card.getStatus());
+                    row.put("publishedAt", card.getPublishedAt());
+                    return row;
+                })
+                .toList();
+        result.put("cards", cards);
+
+        Map<String, List<GradeRecord>> grouped = new LinkedHashMap<>();
+        for (GradeRecord grade : grades) {
+            String key = String.valueOf(grade.getSubjectId()) + "|"
+                    + support.text(grade.getExamType()) + "|" + support.text(grade.getTerm());
+            grouped.computeIfAbsent(key, ignored -> new ArrayList<>()).add(grade);
+        }
+        List<Map<String, Object>> submissions = new ArrayList<>();
+        for (List<GradeRecord> rows : grouped.values()) {
+            GradeRecord first = rows.get(0);
+            Map<String, Object> row = new LinkedHashMap<>();
+            row.put("subjectId", first.getSubjectId());
+            row.put("subjectName", subjectNames.getOrDefault(first.getSubjectId(), "Subject"));
+            row.put("teacherName", teacherNames.getOrDefault(first.getTeacherId(), "Subject teacher"));
+            row.put("examType", first.getExamType());
+            row.put("term", first.getTerm());
+            row.put("entries", rows.size());
+            row.put("average", Math.round(grading.averageScore(rows) * 10) / 10.0);
+            row.put("updatedAt", rows.stream()
+                    .map(GradeRecord::getUpdatedAt)
+                    .filter(java.util.Objects::nonNull)
+                    .max(java.util.Comparator.comparing(value -> value))
+                    .orElse(null));
+            row.put("status", workflowStatus(cards, first.getExamType(), first.getTerm()));
+            submissions.add(row);
+        }
+        submissions.sort(java.util.Comparator.comparing(
+                value -> support.text(((Map<String, Object>) value).get("subjectName"))));
+        result.put("submissions", submissions);
+        return result;
+    }
+
+    /** Class teacher computes class positions from every uploaded subject mark. */
+    public Map<String, Object> arrangeResults(Map<String, Object> body) {
+        SchoolClass schoolClass = requireClassTeacherClass(support.uuid(body.get("classId")));
+        Exam exam = findOrCreateExam(
+                schoolClass.getId(),
+                support.uuid(body.get("examId")),
+                support.text(body.get("examType")),
+                support.text(body.get("term")));
+        guardNotPublished(exam.getId(), schoolClass.getId());
+        List<ReportCard> cards = computeReportCards(exam.getId(), schoolClass.getId(),
+                ReportCard.STATUS_ARRANGED);
+        support.audit("RESULTS_ARRANGED", "REPORT_CARDS", exam.getId(), Map.of(
+                "classId", String.valueOf(schoolClass.getId()), "count", cards.size()));
+        Map<String, Object> result = new LinkedHashMap<>();
+        result.put("examId", exam.getId());
+        result.put("classId", schoolClass.getId());
+        result.put("arranged", cards.size());
+        result.put("cards", cards);
+        return result;
+    }
+
+    /** Class teacher forwards arranged positions to the academic office. */
+    public Map<String, Object> approveResults(Map<String, Object> body) {
+        SchoolClass schoolClass = requireClassTeacherClass(support.uuid(body.get("classId")));
+        Exam exam = findOrCreateExam(
+                schoolClass.getId(),
+                support.uuid(body.get("examId")),
+                support.text(body.get("examType")),
+                support.text(body.get("term")));
+        List<ReportCard> cards = em.createQuery(
+                        """
+                        select r from ReportCard r
+                        where r.examId = :examId and r.classId = :classId
+                        order by r.position
+                        """,
+                        ReportCard.class)
+                .setParameter("examId", exam.getId())
+                .setParameter("classId", schoolClass.getId())
+                .getResultList();
+        if (cards.isEmpty()) {
+            throw Errors.badRequest("ARRANGE_REQUIRED", "Arrange the class before sending results");
+        }
+        if (cards.stream().anyMatch(card -> ReportCard.STATUS_PUBLISHED.equals(card.getStatus()))) {
+            throw Errors.conflict("ALREADY_PUBLISHED", "These results are already published");
+        }
+        if (cards.stream().anyMatch(card -> ReportCard.STATUS_SENT_TO_ACADEMIC.equals(card.getStatus()))) {
+            throw Errors.conflict("ALREADY_SENT", "These results are already with the academic office");
+        }
+        if (cards.stream().anyMatch(card -> !ReportCard.STATUS_ARRANGED.equals(card.getStatus()))) {
+            throw Errors.badRequest("ARRANGE_REQUIRED", "Arrange the class before sending results");
+        }
+        cards.forEach(card -> {
+            card.setStatus(ReportCard.STATUS_SENT_TO_ACADEMIC);
+            card.setPublishedAt(null);
+            em.merge(card);
+        });
+        em.flush();
+        notifications.send(NotificationOutbox.Channel.IN_APP,
+                Role.ACADEMIC_MASTER.name(),
+                "Results awaiting publication",
+                schoolClass.getName() + " arranged results for " + exam.getName()
+                        + " were sent for academic publication.",
+                "report-cards", exam.getId());
+        support.audit("RESULTS_SENT_TO_ACADEMIC", "REPORT_CARDS", exam.getId(), Map.of(
+                "classId", String.valueOf(schoolClass.getId()), "count", cards.size()));
+        Map<String, Object> result = new LinkedHashMap<>();
+        result.put("examId", exam.getId());
+        result.put("classId", schoolClass.getId());
+        result.put("sent", cards.size());
+        return result;
+    }
+
+    /** Academic publishes a whole arranged class in one decision. */
+    public Map<String, Object> publishApprovedResults(Map<String, Object> body) {
+        requireAcademicPublisher();
+        UUID examId = support.uuid(body.get("examId"));
+        if (examId == null) {
+            throw Errors.badRequest("EXAM_REQUIRED", "Choose the exam to publish");
+        }
+        UUID classId = support.uuid(body.get("classId"));
+        String query = """
+                select r from ReportCard r
+                where r.examId = :examId and r.status = :status
+                """;
+        if (classId != null) {
+            query += " and r.classId = :classId";
+        }
+        var typed = em.createQuery(query, ReportCard.class)
+                .setParameter("examId", examId)
+                .setParameter("status", ReportCard.STATUS_SENT_TO_ACADEMIC);
+        if (classId != null) {
+            typed.setParameter("classId", classId);
+        }
+        List<ReportCard> cards = typed.getResultList();
+        if (cards.isEmpty()) {
+            throw Errors.badRequest("NO_APPROVED_RESULTS",
+                    "No class-teacher-approved results are waiting for publication");
+        }
+        cards.forEach(card -> publishCard(card));
+        em.flush();
+        Map<String, Object> result = new LinkedHashMap<>();
+        result.put("published", cards.size());
+        result.put("cards", cards);
+        return result;
     }
 
     // ------------------------------------------------------------------
@@ -376,8 +637,13 @@ public class AcademicAutomationService {
         return sessions;
     }
 
-    /** Computes ranked result cards from the marks uploaded for an exam. */
+    /** Prepares draft result cards from uploaded marks; positions are finalised by the class teacher. */
     public List<ReportCard> generateReportCards(UUID examId, UUID classId) {
+        guardNotPublished(examId, classId);
+        return computeReportCards(examId, classId, ReportCard.STATUS_DRAFT);
+    }
+
+    private List<ReportCard> computeReportCards(UUID examId, UUID classId, String status) {
         Exam exam = find(Exam.class, examId);
         String enrolmentQuery = "select e from Enrolment e where e.status = 'ACTIVE'";
         if (classId != null) {
@@ -446,7 +712,7 @@ public class AcademicAutomationService {
             card.setGrade(grading.grade(row.getValue(), 100.0));
             card.setPosition(position);
             card.setClassSize(ranked.size());
-            card.setStatus("DRAFT");
+            card.setStatus(status);
             card.setPublishedAt(null);
             if (created) {
                 em.persist(card);
@@ -461,9 +727,18 @@ public class AcademicAutomationService {
         return cards;
     }
 
+    /** Academic publication is explicit; a due date never bypasses approval. */
     public ReportCard publishReportCard(UUID cardId) {
-        ReportCard card = find(ReportCard.class, cardId);
-        card.setStatus("PUBLISHED");
+        requireAcademicPublisher();
+        return publishCard(find(ReportCard.class, cardId));
+    }
+
+    private ReportCard publishCard(ReportCard card) {
+        if (!ReportCard.STATUS_SENT_TO_ACADEMIC.equals(card.getStatus())) {
+            throw Errors.badRequest("NOT_APPROVED",
+                    "The class teacher must arrange and send results before publication");
+        }
+        card.setStatus(ReportCard.STATUS_PUBLISHED);
         card.setPublishedAt(TimeValues.now());
         em.merge(card);
         Student student = em.find(Student.class, card.getStudentId());
@@ -473,7 +748,7 @@ public class AcademicAutomationService {
                 examName + ": grade " + support.text(card.getGrade()) + ", position "
                         + support.text(card.getPosition()) + " of " + support.text(card.getClassSize()),
                 "report-cards", card.getId());
-        support.audit("RESULT_CARD_PUBLISHED", "REPORT_CARDS", cardId, Map.of());
+        support.audit("RESULT_CARD_PUBLISHED", "REPORT_CARDS", card.getId(), Map.of());
         return card;
     }
 
@@ -481,24 +756,12 @@ public class AcademicAutomationService {
     // Daily automation jobs
     // ------------------------------------------------------------------
 
-    /** Publishes draft result cards once their exam has ended. */
+    /**
+     * Publication is now a manual academic decision after class-teacher approval.
+     * Kept for scheduler compatibility, but it never publishes a result by itself.
+     */
     public int publishDueResults() {
-        List<ReportCard> drafts = em.createQuery(
-                        "select r from ReportCard r where r.status = 'DRAFT'", ReportCard.class)
-                .getResultList();
-        int count = 0;
-        for (ReportCard card : drafts) {
-            if (card.getExamId() == null) {
-                continue;
-            }
-            Exam exam = em.find(Exam.class, card.getExamId());
-            LocalDate end = exam == null ? null : dateOf(exam.getEndDate());
-            if (end != null && !end.isAfter(LocalDate.now())) {
-                publishReportCard(card.getId());
-                count++;
-            }
-        }
-        return count;
+        return 0;
     }
 
     /** Reminds teachers about the duties they have tomorrow. */
@@ -625,9 +888,10 @@ public class AcademicAutomationService {
         result.put("examSessions", count("ExamSession"));
         result.put("duties", count("DutyAssignment"));
         result.put("reportCards", count("ReportCard"));
-        result.put("draftResults", em.createQuery(
-                        "select count(r) from ReportCard r where r.status = 'DRAFT'", Long.class)
-                .getSingleResult());
+        result.put("draftResults", countCards(ReportCard.STATUS_DRAFT));
+        result.put("arrangedResults", countCards(ReportCard.STATUS_ARRANGED));
+        result.put("awaitingPublication", countCards(ReportCard.STATUS_SENT_TO_ACADEMIC));
+        result.put("publishedResults", countCards(ReportCard.STATUS_PUBLISHED));
         result.put("upcomingDuties", em.createQuery(
                         """
                         select count(d) from DutyAssignment d
@@ -650,6 +914,231 @@ public class AcademicAutomationService {
     // ------------------------------------------------------------------
     // Helpers
     // ------------------------------------------------------------------
+
+    private long countCards(String status) {
+        Long value = em.createQuery(
+                        "select count(r) from ReportCard r where r.status = :status", Long.class)
+                .setParameter("status", status)
+                .getSingleResult();
+        return value == null ? 0 : value;
+    }
+
+    private List<SchoolClass> accessibleClasses(boolean classTeacherOnly) {
+        AuthenticatedUser user = CurrentUser.require();
+        List<SchoolClass> all = em.createQuery(
+                        "select c from SchoolClass c where c.status = 'ACTIVE' order by c.code",
+                        SchoolClass.class)
+                .getResultList();
+        if (policy.isPrivileged(user) || user.roles().contains(Role.ACADEMIC_MASTER)) {
+            return all;
+        }
+        Set<UUID> teacherIds = workflow.currentTeacherIds();
+        if (teacherIds.isEmpty()) {
+            return List.of();
+        }
+        String query = """
+                select a from TeacherAssignment a
+                where a.status = 'ACTIVE' and a.classId is not null and a.teacherId in :ids
+                """;
+        if (classTeacherOnly) {
+            query += " and a.scope in :scopes";
+        }
+        var typed = em.createQuery(query, TeacherAssignment.class).setParameter("ids", teacherIds);
+        if (classTeacherOnly) {
+            typed.setParameter("scopes", List.of(
+                    TeacherAssignment.Scope.CLASS_TEACHER,
+                    TeacherAssignment.Scope.HEAD_OF_DEPARTMENT));
+        }
+        List<TeacherAssignment> assignments = typed.getResultList();
+        Set<UUID> classIds = assignments.stream()
+                .map(TeacherAssignment::getClassId)
+                .filter(java.util.Objects::nonNull)
+                .collect(java.util.stream.Collectors.toCollection(LinkedHashSet::new));
+        all.stream()
+                .filter(row -> row.getClassTeacherId() != null && teacherIds.contains(row.getClassTeacherId()))
+                .map(SchoolClass::getId)
+                .forEach(classIds::add);
+        return all.stream().filter(row -> classIds.contains(row.getId())).toList();
+    }
+
+    private SchoolClass resolveClass(List<SchoolClass> accessible, UUID requestedClassId) {
+        if (accessible.isEmpty()) {
+            return null;
+        }
+        if (requestedClassId == null) {
+            return accessible.get(0);
+        }
+        return accessible.stream()
+                .filter(row -> requestedClassId.equals(row.getId()))
+                .findFirst()
+                .orElseThrow(() -> Errors.forbidden("NOT_ASSIGNED", "You are not assigned to this class"));
+    }
+
+    private SchoolClass requireClassTeacherClass(UUID classId) {
+        SchoolClass schoolClass = resolveClass(accessibleClasses(true), classId);
+        if (schoolClass == null) {
+            throw Errors.badRequest(
+                    "NO_ASSIGNED_CLASS", "You are not assigned to a class as class teacher");
+        }
+        return schoolClass;
+    }
+
+    private void requireAcademicPublisher() {
+        AuthenticatedUser user = CurrentUser.require();
+        if (!user.roles().contains(Role.ACADEMIC_MASTER) && !policy.isPrivileged(user)) {
+            throw Errors.forbidden("APPROVAL_REQUIRED", "Only academic staff can publish results");
+        }
+    }
+
+    private void guardNotPublished(UUID examId, UUID classId) {
+        if (examId == null) {
+            return;
+        }
+        String query = "select r.status from ReportCard r where r.examId = :examId";
+        if (classId != null) {
+            query += " and r.classId = :classId";
+        }
+        var typed = em.createQuery(query, String.class).setParameter("examId", examId);
+        if (classId != null) {
+            typed.setParameter("classId", classId);
+        }
+        if (typed.getResultList().stream().anyMatch(ReportCard.STATUS_PUBLISHED::equals)) {
+            throw Errors.conflict("ALREADY_PUBLISHED", "Published results cannot be recalculated");
+        }
+    }
+
+    /** Deterministic exam per class/assessment so repeated uploads reuse the same result set. */
+    public Exam findOrCreateExam(UUID classId, UUID examId, String examType, String term) {
+        if (examId != null) {
+            return find(Exam.class, examId);
+        }
+        String type = support.text(examType);
+        if (type.isBlank()) {
+            type = "TEST";
+        }
+        type = type.trim().toUpperCase();
+        String termValue = support.text(term);
+        String code = "AUTO-" + UUID.nameUUIDFromBytes(
+                        (classId + "|" + type + "|" + termValue).getBytes(StandardCharsets.UTF_8))
+                .toString().substring(0, 12);
+        Exam exam = em.createQuery("select e from Exam e where e.code = :code", Exam.class)
+                .setParameter("code", code)
+                .getResultStream()
+                .findFirst()
+                .orElse(null);
+        if (exam == null) {
+            SchoolClass schoolClass = classId == null ? null : em.find(SchoolClass.class, classId);
+            exam = new Exam();
+            exam.setCode(code);
+            exam.setName(type + " - " + (schoolClass == null ? "Class" : schoolClass.getName()));
+            exam.setExamType(type);
+            exam.setTerm(termValue.isBlank() ? null : termValue);
+            String today = TimeValues.now().substring(0, 10);
+            exam.setStartDate(today);
+            exam.setEndDate(today);
+            exam.setStatus("COMPLETED");
+            exam.setRemarks("Generated from uploaded marks for class-teacher arrangement");
+            em.persist(exam);
+            em.flush();
+        }
+        return exam;
+    }
+
+    private List<GradeRecord> gradeRecords(List<UUID> studentIds, String examType, String term) {
+        if (studentIds.isEmpty()) {
+            return List.of();
+        }
+        String query = "select g from GradeRecord g where g.studentId in :studentIds";
+        if (!examType.isBlank()) {
+            query += " and g.examType = :examType";
+        }
+        if (!term.isBlank()) {
+            query += " and g.term = :term";
+        }
+        query += " order by g.updatedAt desc";
+        var typed = em.createQuery(query, GradeRecord.class).setParameter("studentIds", studentIds);
+        if (!examType.isBlank()) {
+            typed.setParameter("examType", examType);
+        }
+        if (!term.isBlank()) {
+            typed.setParameter("term", term);
+        }
+        return typed.getResultList();
+    }
+
+    private Map<String, Object> gradeView(GradeRecord grade) {
+        Map<String, Object> row = new LinkedHashMap<>();
+        row.put("id", grade.getId());
+        row.put("studentId", grade.getStudentId());
+        row.put("subjectId", grade.getSubjectId());
+        row.put("examType", grade.getExamType());
+        row.put("term", grade.getTerm());
+        row.put("score", grade.getScore());
+        row.put("maxScore", grade.getMaxScore());
+        row.put("grade", grade.getGrade());
+        row.put("remarks", grade.getRemarks());
+        row.put("teacherId", grade.getTeacherId());
+        row.put("updatedAt", grade.getUpdatedAt());
+        return row;
+    }
+
+    private Map<String, Object> classView(SchoolClass schoolClass) {
+        Map<String, Object> row = new LinkedHashMap<>();
+        row.put("id", schoolClass.getId());
+        row.put("name", schoolClass.getName());
+        row.put("code", schoolClass.getCode());
+        return row;
+    }
+
+    private Map<String, Object> subjectView(Subject subject) {
+        Map<String, Object> row = new LinkedHashMap<>();
+        row.put("id", subject.getId());
+        row.put("name", subject.getName());
+        row.put("code", subject.getCode());
+        return row;
+    }
+
+    private Map<String, Object> examView(Exam exam) {
+        Map<String, Object> row = new LinkedHashMap<>();
+        row.put("id", exam.getId());
+        row.put("name", exam.getName());
+        row.put("code", exam.getCode());
+        row.put("examType", exam.getExamType());
+        row.put("term", exam.getTerm());
+        return row;
+    }
+
+    private Map<UUID, String> teacherNames() {
+        Map<UUID, String> names = new LinkedHashMap<>();
+        for (Teacher teacher : em.createQuery("select t from Teacher t", Teacher.class).getResultList()) {
+            String name = (teacher.getFirstName() + " " + teacher.getLastName()).trim();
+            names.put(teacher.getId(), name);
+            if (teacher.getUserId() != null) {
+                names.put(teacher.getUserId(), name);
+            }
+        }
+        return names;
+    }
+
+    private boolean matchesAssessment(Exam exam, String examType, String term) {
+        if (exam == null) {
+            return examType.isBlank() && term.isBlank();
+        }
+        if (!examType.isBlank() && !examType.equalsIgnoreCase(support.text(exam.getExamType()))) {
+            return false;
+        }
+        return term.isBlank() || term.equalsIgnoreCase(support.text(exam.getTerm()));
+    }
+
+    private String workflowStatus(List<Map<String, Object>> cards, String examType, String term) {
+        return cards.stream()
+                .filter(card -> examType.equalsIgnoreCase(support.text(card.get("examType"))))
+                .filter(card -> term.equalsIgnoreCase(support.text(card.get("term"))))
+                .map(card -> support.text(card.get("status")))
+                .filter(status -> !status.isBlank())
+                .findFirst()
+                .orElse("UPLOADED");
+    }
 
     private List<Period> periods(Map<String, Object> body) {
         if (body.get("periodIds") instanceof List<?> ids && !ids.isEmpty()) {

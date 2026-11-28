@@ -102,9 +102,14 @@ public class ParentPortalService {
         }).toList());
 
         List<ReportCard> cards = em.createQuery(
-                        "select r from ReportCard r where r.studentId = :studentId order by r.term, r.publishedAt desc",
+                        """
+                        select r from ReportCard r
+                        where r.studentId = :studentId and r.status = :published
+                        order by r.term, r.publishedAt desc
+                        """,
                         ReportCard.class)
                 .setParameter("studentId", student.getId())
+                .setParameter("published", ReportCard.STATUS_PUBLISHED)
                 .getResultList();
         result.put("reportCards", cards.stream().map(card -> {
             Map<String, Object> row = new LinkedHashMap<>();

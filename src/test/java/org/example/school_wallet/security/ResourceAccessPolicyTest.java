@@ -92,6 +92,30 @@ class ResourceAccessPolicyTest {
     }
 
     @Test
+    void resultWorkflowSeparatesReviewArrangeAndPublish() {
+        authenticate(Role.TEACHER);
+        assertTrue(policy.can("results-submissions", Action.READ));
+        assertFalse(policy.can("results-arrange", Action.CREATE));
+        assertFalse(policy.can("results-approve", Action.CREATE));
+
+        authenticate(Role.CLASS_TEACHER);
+        assertTrue(policy.can("results-submissions", Action.READ));
+        assertTrue(policy.can("results-arrange", Action.CREATE));
+        assertTrue(policy.can("results-approve", Action.CREATE));
+        assertFalse(policy.can("results-approve", Action.UPDATE));
+
+        authenticate(Role.ACADEMIC_MASTER);
+        assertTrue(policy.can("results-submissions", Action.READ));
+        assertFalse(policy.can("results-arrange", Action.CREATE));
+        assertTrue(policy.can("report-cards", Action.UPDATE));
+
+        authenticate(Role.PARENT);
+        assertFalse(policy.can("results-submissions", Action.READ));
+        assertFalse(policy.can("results-arrange", Action.CREATE));
+        assertFalse(policy.can("report-cards", Action.UPDATE));
+    }
+
+    @Test
     void guardianCanTopUpReserveAndBookLabButCannotIssueInvoices() {
         authenticate(Role.PARENT);
         assertTrue(policy.can("pocket-topups", Action.CREATE));

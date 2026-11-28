@@ -34,7 +34,7 @@ All are available under `/api/v1/{resource}` with the standard index/create/edit
 | Library/lab | `books`, `book-copies`, `book-loans`, `book-reservations`, `lab-sessions` |
 | Academic planning | `periods`, `exams`, `exam-sessions`, `duty-assignments`, `report-cards`, `parent-letters` |
 
-`pocket-topups`, `store-pos`, `marks-upload`, `timetable-generate`, `duty-generate`, `exam-schedule`, `results-generate`, `academic-automation`, `online-tests`, and `test-attempts` are **policy-only pseudo-resources**. They have no CRUD table or route; they gate the domain endpoints below. `OnlineTest` rows are managed through `/api/v1/tests`. `ReportCard` and `ParentLetter` implement `StudentLinked`, so guardians and students only ever see their own child's results.
+`pocket-topups`, `store-pos`, `marks-upload`, `timetable-generate`, `duty-generate`, `exam-schedule`, `results-generate`, `results-submissions`, `results-arrange`, `results-approve`, `academic-automation`, `online-tests`, and `test-attempts` are **policy-only pseudo-resources**. They have no CRUD table or route; they gate the domain endpoints below. `OnlineTest` rows are managed through `/api/v1/tests`. `ReportCard` and `ParentLetter` implement `StudentLinked`, so guardians and students only ever see their own child's **published** results.
 
 ## Fee management
 
@@ -176,15 +176,15 @@ Low stock (`quantity <= reorderLevel`) automatically creates a pending purchase 
 
 `POST /api/v1/academics/marks/bulk` upserts `GradeRecord` rows for a whole class from an `entries` array of `{ studentId, score, remarks }`. It requires the caller to be assigned to the subject (admins/registrars bypass this via `isPrivileged()`), rejects students not actively enrolled in the class, validates `0 <= score <= maxScore`, and computes the grade band with `GradingService`. Set `notify=true` to queue a guardian message per student.
 
-### Spreadsheet marks, ranking and parent letters
+### Spreadsheet marks upload
 
 The clerk-friendly spreadsheet flow is an Excel-compatible UTF-8 CSV:
 
 1. `GET /api/v1/academics/marks/template?classId=...&examType=TEST&term=TERM%201` downloads a template prefilled with the active class register (registration number, student name and score column).
-2. Fill the `score` column and upload the file as multipart `file` to `POST /api/v1/academics/marks/import`, together with `classId`, `subjectId`, `examType`, `term`, `maxScore`, `notify`, and `autoResults`.
-3. `ResultsAutomationService` parses the CSV into `GradeRecord` rows, grades them through `GradingService`, and (when `autoResults=true`) creates or reuses an `Exam`, generates and publishes ranked `ReportCard` rows, and writes one `ParentLetter` per published card.
+2. Fill the `score` column and upload the file as multipart `file` to `POST /api/v1/academics/marks/import`, together with `classId`, `subjectId`, `examType`, `term`, `maxScore`, `notify`, and `autoResults` (default `false`).
+3. `ResultsAutomationService` parses the CSV into `GradeRecord` rows and grades them through `GradingService`. When `autoResults=true` it only prepares a reusable `Exam` and **draft** `ReportCard` rows; it never ranks, publishes, or generates letters.
 
-Each letter records the student's strongest and weakest subjects, the class position, and a next-semester requirements section derived from weak subjects and average. `POST /api/v1/academics/results/letters/generate` regenerates letters from already published cards without re-importing marks. The import response returns saved marks, ranking (strong/weak subjects), and compact letter summaries for the teacher's review screen.
+`POST /api/v1/academics/results/letters/generate` generates parent letters **only from published** report cards. Each letter records the student's strongest and weakest subjects, the class position, and a next-semester requirements section derived from weak subjects and average. The import response reports saved marks and how many draft cards were prepared for the class teacher.
 
 ### Duty roster and staff leave
 
@@ -195,16 +195,29 @@ Each letter records the student's strongest and weakest subjects, the class posi
 ### Exam scheduling and results
 
 - `POST /api/v1/academics/exams/{id}/schedule` places each class/subject paper into a clash-free date and time slot, sets an invigilator from teacher assignments, and moves the exam to `SCHEDULED`.
-- `POST /api/v1/academics/results/generate` computes ranked `ReportCard` rows from grades matching the exam's type and term: total, maximum, average, grade, position, and class size. Re-running regenerates drafts in place (references stay stable).
-- `POST /api/v1/academics/results/{id}/publish` publishes a card and notifies the guardian. Publication is also automatic for cards whose exam has ended.
+- `POST /api/v1/academics/results/generate` prepares ranked `ReportCard` rows from grades matching the exam's type and term: total, maximum, average, grade, position, and class size. Re-running prepares drafts in place (references stay stable).
+
+#### Class-teacher approval workflow
+
+Each result card follows `DRAFT → ARRANGED → SENT_TO_ACADEMIC → PUBLISHED`. No scheduled job can cross these gates.
+
+| Endpoint | Role gate | Effect |
+| --- | --- | --- |
+| `GET /api/v1/academics/results/context?classId=...&examType=...&term=...` | `results-submissions:READ` (teacher, class teacher, academic, admin) | Scoped classes, subjects, exams, students, uploaded marks, submission summaries and current cards. Class teachers only see their assigned classes; academic/admin see all. |
+| `POST /api/v1/academics/results/arrange` | `results-arrange:CREATE` (class teacher or admin) | Recalculates every uploaded subject mark into total, average, grade, `position`, `classSize`, and sets cards to `ARRANGED`. Published classes cannot be recalculated. |
+| `POST /api/v1/academics/results/approve` | `results-approve:CREATE` (class teacher or admin) | Requires an arranged class; moves all cards to `SENT_TO_ACADEMIC` and notifies `ACADEMIC_MASTER`. |
+| `POST /api/v1/academics/results/publish` | `report-cards:UPDATE` (academic master or admin) | Publishes all `SENT_TO_ACADEMIC` cards for the exam (optionally one class) and notifies guardians. |
+| `POST /api/v1/academics/results/{id}/publish` | academic master or admin | Publishes one approved card; rejects drafts and arranged cards with `NOT_APPROVED`. |
+
+`GET /api/v1/academics/summary` now exposes `draftResults`, `arrangedResults`, `awaitingPublication`, and `publishedResults` alongside the existing counts. Published cards cannot be rearranged or sent again.
 
 ### Daily automation
 
-`POST /api/v1/academics/automation/daily` publishes due results, sends tomorrow's duty and exam reminders, escalates overdue work tasks to `URGENT`, and prepares the staff roll call. It is idempotent: repeated runs do not duplicate attendance rows. `GET /api/v1/academics/summary` backs the Results Planning tiles.
+`POST /api/v1/academics/automation/daily` sends tomorrow's duty and exam reminders, escalates overdue work tasks to `URGENT`, and prepares the staff roll call. It is idempotent: repeated runs do not duplicate attendance rows. Result publication is deliberately **not** part of this job — it always requires class-teacher approval and an academic decision.
 
 ### Parent portal
 
-`GET /api/v1/parent-portal/children` lists students linked to the logged-in guardian (`Student.guardianUserId` / `Student.userId`). `GET /api/v1/parent-portal/overview?studentId=...` returns one authorised aggregate with every linked record: subject results grouped by term, attendance summary and raw records, report cards and results, generated parent letters, fee totals and invoices, the class timetable, and enrolments. The service re-applies row scoping, so a parent or student can never request another child's data even with a guessed identifier. The `/parent-portal` page presents these as tabs.
+`GET /api/v1/parent-portal/children` lists students linked to the logged-in guardian (`Student.guardianUserId` / `Student.userId`). `GET /api/v1/parent-portal/overview?studentId=...` returns one authorised aggregate with every linked record: subject results grouped by term, attendance summary and raw records, **published-only** report cards and class positions, generated parent letters, fee totals and invoices, the class timetable, and enrolments. Draft, arranged, and sent-to-academic cards are filtered out in `ParentPortalService`, `CrudService` list queries, and per-record access checks, so a guessed card id or stale payload cannot reveal an unapproved position. The `/parent-portal` page presents these as tabs and labels the position tile `Published class position`.
 
 ### Online tests
 
@@ -250,9 +263,9 @@ Admins and registrars own planning and result actions; teachers may upload marks
 | `/store-pos` | `RetailStorePos.tsx` | Camera/manual barcode scan, `/` and `F2` shortcuts, active discount picker, stock/expiry basket warnings, card checkout, and 80 mm receipt with print/preview/download/return |
 | `/operations-hub` | `OperationsHub.tsx` | Summary, quick links, approve requests, complete tasks |
 | `/timetable-generator` | `TimetableGenerator.tsx` | Choose class, days, and periods; generate a clash-free timetable |
-| `/marks-upload` | `MarksUpload.tsx` | Download/fill/upload the marks template, direct bulk entry, ranking and parent-letter summaries |
+| `/marks-upload` | `MarksUpload.tsx` | Subject marks upload, class-teacher submission/arrange/approve panel with ranked positions, spreadsheet import |
 | `/duty-roster` | `DutyRoster.tsx` | Generate teacher duty rotations, cancel duties, decide leave requests |
-| `/results-planning` | `ResultsPlanning.tsx` | Schedule exam papers, generate/publish report cards, run daily jobs |
+| `/results-planning` | `ResultsPlanning.tsx` | Schedule exam papers, prepare drafts, publish class-teacher-approved results, run daily jobs |
 | `/parent-portal` | `ParentPortal.tsx` | All linked child data in tabs: results by term, attendance, cards, letters, fees, timetable |
 | `/online-tests` | `OnlineTests.tsx` | Prepare/publish tests, copy student links, view attendance and scores |
 | `/test/:token` | `TakeTest.tsx` | Public student test page: teacher code + registration number, timed questions, submission |
@@ -262,7 +275,7 @@ The retail screens share a two-column workbench. Barcode scanning uses the brows
 
 All other resources use the existing MTAI-style index cards/tables and create/edit pages. Custom pages reuse the same navy sidebar, palette, and shared CSS classes; no gradients were introduced. Sidebar group names are static section headers; every accessible module link is always visible underneath them, with no collapse state that can hide a module.
 
-The PWA is a hand-written app shell: `manifest.json` and `sw.js` live in both `public/` and the packaged `static/` directory. The cache is `skulify-v18`; it precaches only shell assets and bypasses `/api/` and `/actuator/` so tenant data is never served from the service worker.
+The PWA is a hand-written app shell: `manifest.json` and `sw.js` live in both `public/` and the packaged `static/` directory. The cache is `skulify-v19`; it precaches only shell assets and bypasses `/api/` and `/actuator/` so tenant data is never served from the service worker.
 
 ## Automation
 
@@ -273,9 +286,9 @@ Background jobs are opt-in and disabled by default. Enable with `AUTOMATION_ENAB
 | Fee reminders | `0 0 6 * * *` (UTC) | `AUTOMATION_FEE_CRON` | Flags overdue invoices/fees and queues guardian reminders |
 | Library expiry | `0 5 6 * * *` (UTC) | `AUTOMATION_LIBRARY_CRON` | Marks loans overdue and computes daily fines |
 | Stock reorder | `0 10 6 * * *` (UTC) | `AUTOMATION_REORDER_CRON` | Creates purchase requests and high-priority tasks for low stock |
-| Result publishing | `0 15 6 * * *` (UTC) | `AUTOMATION_RESULT_CRON` | Publishes draft report cards once their exam has ended |
+| Result publishing | `0 15 6 * * *` (UTC) | `AUTOMATION_RESULT_CRON` | Retained for schedule compatibility; publishes nothing until a class teacher arranges/approves and academic publishes explicitly |
 | Academic reminders | `0 20 6 * * *` (UTC) | `AUTOMATION_DUTY_CRON` | Sends tomorrow's duty and exam reminders to teachers/guardians |
-| Daily school run | `0 25 6 * * *` (UTC) | `AUTOMATION_DAILY_CRON` | Publishes results, sends reminders, escalates tasks, prepares staff roll call |
+| Daily school run | `0 25 6 * * *` (UTC) | `AUTOMATION_DAILY_CRON` | Sends reminders, escalates tasks, prepares staff roll call; never publishes results |
 | Notification dispatch | every 15 min | `AUTOMATION_DISPATCH_MS` | Drains the outbox through the configured adapter, marking rows `SENT`/`FAILED` |
 
 `NotificationService.deliver()` currently logs each message. Replace that method with SMS/email/WhatsApp gateway calls when credentials are available; retries remain auditable because outbox rows are never deleted.
@@ -364,11 +377,12 @@ Migration `V13__retail_engine.sql` adds retail suppliers, batches, stock movemen
 
 ### Verification performed
 
-- `SPRING_DEVTOOLS_RESTART_ENABLED=false ./gradlew test --no-daemon` — 87 tests, 0 failures (retail integration tests cover FEFO, refunds, reconciliation, idempotent replay, concurrent replay, refund-window/tenant guards, PO status filtering, receipt download, and superadmin school context; Pocket Money policy tests cover per-school fee override, PIN threshold, blocked categories, migration columns, and cash-out staff roles).
+- `./gradlew test --no-daemon` — 91 tests, 0 failures. Retail integration tests cover FEFO, refunds, reconciliation, idempotent replay, concurrent replay, refund-window/tenant guards, PO status filtering, receipt download, and superadmin school context. Pocket Money policy tests cover per-school fee override, PIN threshold, blocked categories, migration columns, and cash-out staff roles. Academic tests cover draft-only generation, arranged rankings, arrange-before-send, send-before-publish, class-teacher scope, academic publish gate, and role boundaries for the new pseudo-resources.
 - `npm --prefix frontend/school-wallet-react run build` — passed; hashed assets synced to `src/main/resources/static/`.
 - Docker local stack — `skulify-app` and `skulify-postgres` healthy, Flyway history through `V14`, no host Postgres port.
 - API smoke — sale/replay/receipt/return/reconciliation/wallet ledger verified; replay returns the stored response without a second debit, and the demo wallet balance equals its signed ledger sum.
 - Receipt design check — the on-screen slip, print HTML, preview, and download mirror the POS reference: 80 mm white slip, centered Skulify mark/name/date/`SALES RECEIPT`, dashed metadata rules, `qty x unit` item lines, dotted separators, large `TOTAL TZS`, payment/balance block, and thank-you footer. The verification sale was returned through the normal refund flow.
 - Insufficient-balance checkout — `INSUFFICIENT_FUNDS` opens a flat modal with the backend message, keeps the basket intact, and offers an `Open Pocket Money` shortcut; other checkout errors remain inline notices.
-- Playwright UI check — all six Store & Inventory routes return `200`, no console/page errors, no visible UUIDs, sidebar contains the six expected module links plus all other module links, PWA cache is `skulify-v18`, and `/api/`/`/actuator/` bypass the service worker. A superadmin-specific check confirms the school switcher, `X-Tenant-Id` header, and successful POS preview.
+- Playwright UI check — all six Store & Inventory routes return `200`, no console/page errors, no visible UUIDs, sidebar contains the six expected module links plus all other module links, PWA cache is `skulify-v19`, and `/api/`/`/actuator/` bypass the service worker. A superadmin-specific check confirms the school switcher, `X-Tenant-Id` header, and successful POS preview.
 - Playwright remaining-features check — `/` focuses product search, `F2` focuses checkout, camera/manual barcode fallback adds a product, discount picker reprices, 7-day expiry chips and reorder suggestions show on inventory, PO status filter/detail hide UUIDs, and a reorder query prefills the purchase-order form.
+- Playwright results-workflow check — a class teacher sees only the assigned class, uploads subject marks, clicks **Arrange** to produce ranked `1 / 2` positions, clicks **Approve & send to academic**, academic sees the approved cards and clicks **Publish approved results**, and the parent API/portal expose only `PUBLISHED` cards with the child's class position. Draft and arranged statuses never appear in the parent view.
