@@ -23,7 +23,10 @@ import com.skulify.retail.dto.RetailDtos.TerminalResponse;
 import com.skulify.retail.service.RetailService;
 import java.util.List;
 import java.util.UUID;
+import org.springframework.http.HttpHeaders;
+import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
+import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
@@ -75,6 +78,38 @@ public class RetailController {
     @GetMapping(value = "/sales/{id}/receipt/print", produces = MediaType.TEXT_HTML_VALUE)
     public String receiptPrint(@PathVariable UUID id) {
         return service.receiptHtml(id);
+    }
+
+    @GetMapping(value = "/sales/{id}/receipt/preview", produces = MediaType.TEXT_HTML_VALUE)
+    public String receiptPreview(@PathVariable UUID id) {
+        return service.receiptHtml(id);
+    }
+
+    @GetMapping("/sales/{id}/receipt/download")
+    public ResponseEntity<String> receiptDownload(@PathVariable UUID id) {
+        String html = service.receiptHtml(id);
+        String receiptNo = service.receipt(id).receiptNo();
+        return receiptDownloadResponse(receiptNo, html);
+    }
+
+    /** Shared by the endpoint and tests; keeps the attachment headers in one place. */
+    public static ResponseEntity<String> receiptDownloadResponse(String receiptNo, String html) {
+        HttpHeaders headers = new HttpHeaders();
+        headers.set(HttpHeaders.CONTENT_TYPE, "text/html; charset=utf-8");
+        headers.set(HttpHeaders.CONTENT_DISPOSITION,
+                "attachment; filename=\"" + receiptDownloadFilename(receiptNo) + "\"");
+        return new ResponseEntity<>(html, headers, HttpStatus.OK);
+    }
+
+    public static String receiptDownloadFilename(String receiptNo) {
+        String safe = receiptNo == null ? "" : receiptNo.trim().replaceAll("[^A-Za-z0-9._-]", "_");
+        if (safe.isBlank() || ".".equals(safe) || "..".equals(safe)) {
+            safe = "receipt";
+        }
+        if (safe.length() > 80) {
+            safe = safe.substring(0, 80);
+        }
+        return "skulify-receipt-" + safe + ".html";
     }
 
     @PostMapping("/sales/{id}/return")
@@ -151,8 +186,9 @@ public class RetailController {
     }
 
     @GetMapping("/purchase-orders")
-    public List<PurchaseOrderResponse> purchaseOrders() {
-        return service.listPurchaseOrders();
+    public List<PurchaseOrderResponse> purchaseOrders(
+            @RequestParam(required = false) String status) {
+        return service.listPurchaseOrders(status);
     }
 
     @GetMapping("/purchase-orders/{id}")

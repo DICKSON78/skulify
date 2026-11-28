@@ -277,7 +277,9 @@ public class RetailService {
                 "Retail sale " + reference,
                 false,
                 valid.nonce(),
-                valid.requestTimestamp()),
+                valid.requestTimestamp(),
+                retailCategory(cart),
+                null),
                 "retail-sale-" + idempotencyKey);
 
         PmCard card = cards.findByUidHash(PocketMoneyHashes.identifier(valid.cardUid()))
@@ -819,11 +821,32 @@ public class RetailService {
 
     @Transactional(readOnly = true)
     public List<PurchaseOrderResponse> listPurchaseOrders() {
+        return listPurchaseOrders(null);
+    }
+
+    @Transactional(readOnly = true)
+    public List<PurchaseOrderResponse> listPurchaseOrders(String status) {
         accessPolicy.require("purchase-requests", ResourceAccessPolicy.Action.READ);
         UUID tenantId = tenantId();
-        return purchaseOrders.findByTenantIdOrderByCreatedAtDesc(tenantId).stream()
+        RetailPurchaseOrderStatus parsedStatus = parsePurchaseOrderStatus(status);
+        List<RetailPurchaseOrder> rows = parsedStatus == null
+                ? purchaseOrders.findByTenantIdOrderByCreatedAtDesc(tenantId)
+                : purchaseOrders.findByTenantIdAndStatusOrderByCreatedAtDesc(tenantId, parsedStatus);
+        return rows.stream()
                 .map(this::toPurchaseOrderResponse)
                 .toList();
+    }
+
+    private RetailPurchaseOrderStatus parsePurchaseOrderStatus(String status) {
+        if (status == null) {
+            return null;
+        }
+        try {
+            return RetailPurchaseOrderStatus.valueOf(status.trim().toUpperCase(Locale.ROOT));
+        } catch (IllegalArgumentException exception) {
+            throw Errors.badRequest("INVALID_PO_STATUS",
+                    "status must be one of OPEN, APPROVED, PARTIALLY_RECEIVED, RECEIVED, CANCELLED");
+        }
     }
 
     @Transactional(readOnly = true)
@@ -1029,7 +1052,9 @@ public class RetailService {
     // Helpers
     // ---------------------------------------------------------------------
 
-    private record PricedLine(UUID productId, String sku, String name, int quantity, long unitPrice, long lineTotal, int availableStock, long unitCost) {}
+    private record PricedLine(
+            UUID productId, String sku, String name, String category, int quantity, long unitPrice,
+            long lineTotal, int availableStock, long unitCost, String batchNumber, LocalDate expiryDate) {}
     private record PricedCart(List<PricedLine> lines, long subtotal, long discountAmount, long total, String fingerprint) {}
     private record ConsumedSaleLine(RetailSaleItem item, List<RetailSaleItemBatch> allocations) {}
     private record ReturnLinePlan(RetailSaleItem saleItem, int quantity, String disposition) {}
@@ -1058,7 +1083,10 @@ public class RetailService {
             if (!product.isActive()) {
                 throw Errors.badRequest("ITEM_INACTIVE", "Store item is inactive: " + product.getName());
             }
-            int available = availableStock(tenantId, product.getId());
+            // One FEFO read supplies available stock, cost estimate and the earliest
+            // batch warning for the preview line. It does not affect the fingerprint.
+            List<RetailBatch> fefo = batches.findFefoBatches(tenantId, product.getId(), LocalDate.now());
+            int available = fefo.stream().mapToInt(RetailBatch::getQuantityRemaining).sum();
             if (entry.getValue() > available) {
                 throw Errors.conflict("OUT_OF_STOCK",
                         "Insufficient stock for " + product.getName() + ": requested " + entry.getValue() + ", available " + available);
@@ -1066,8 +1094,12 @@ public class RetailService {
             long unitPrice = toShillings(product.getPrice());
             long lineTotal = multiplyExact(unitPrice, entry.getValue());
             subtotal = addExact(subtotal, lineTotal);
-            long unitCost = estimateUnitCost(tenantId, product.getId());
-            lines.add(new PricedLine(product.getId(), product.getSku(), product.getName(), entry.getValue(), unitPrice, lineTotal, available, unitCost));
+            RetailBatch firstBatch = fefo.isEmpty() ? null : fefo.get(0);
+            long unitCost = firstBatch == null ? 0L : toShillings(firstBatch.getUnitCost());
+            lines.add(new PricedLine(product.getId(), product.getSku(), product.getName(), product.getCategory(),
+                    entry.getValue(), unitPrice, lineTotal, available, unitCost,
+                    firstBatch == null ? null : firstBatch.getBatchNumber(),
+                    firstBatch == null ? null : firstBatch.getExpiryDate()));
         }
         lines.sort(Comparator.comparing(PricedLine::name, String.CASE_INSENSITIVE_ORDER));
 
@@ -1079,7 +1111,8 @@ public class RetailService {
 
     private PreviewResponse toPreviewResponse(PricedCart cart, String merchantCode, String terminalCode) {
         List<PreviewLineResponse> lines = cart.lines().stream()
-                .map(l -> new PreviewLineResponse(l.productId(), l.sku(), l.name(), l.quantity(), l.unitPrice(), l.lineTotal(), l.availableStock()))
+                .map(l -> new PreviewLineResponse(l.productId(), l.sku(), l.name(), l.quantity(), l.unitPrice(),
+                        l.lineTotal(), l.availableStock(), l.batchNumber(), l.expiryDate()))
                 .toList();
         return new PreviewResponse(cart.fingerprint(), cart.subtotal(), cart.discountAmount(), cart.total(), "TZS", lines, merchantCode, terminalCode);
     }
@@ -1108,6 +1141,20 @@ public class RetailService {
         if (amount < 0) amount = 0;
         if (amount > subtotal) amount = subtotal;
         return amount;
+    }
+
+    /** One category passes through to Pocket Money; a mixed basket is reported as MIXED. */
+    private String retailCategory(PricedCart cart) {
+        List<String> categories = cart.lines().stream()
+                .map(PricedLine::category)
+                .filter(category -> category != null && !category.isBlank())
+                .map(category -> category.trim().toUpperCase(Locale.ROOT))
+                .distinct()
+                .toList();
+        if (categories.isEmpty()) {
+            return null;
+        }
+        return categories.size() == 1 ? categories.get(0) : "MIXED";
     }
 
     private String pricingFingerprint(List<PricedLine> lines, String discountCode, long discountAmount, long total) {
@@ -1154,12 +1201,6 @@ public class RetailService {
         } catch (ArithmeticException exception) {
             throw Errors.badRequest("AMOUNT_OVERFLOW", "Refund amount overflow");
         }
-    }
-
-    private int availableStock(UUID tenantId, UUID productId) {
-        return batches.findFefoBatches(tenantId, productId, LocalDate.now()).stream()
-                .mapToInt(RetailBatch::getQuantityRemaining)
-                .sum();
     }
 
     private ConsumedSaleLine consumeFefoForSale(UUID tenantId, UUID actor, PricedLine line, String reference) {
@@ -1444,12 +1485,6 @@ public class RetailService {
         if (ids == null || ids.isEmpty()) return Map.of();
         return storeItems.findAllById(ids).stream()
                 .collect(Collectors.toMap(StoreItem::getId, StoreItem::getName, (a, b) -> a));
-    }
-
-    private long estimateUnitCost(UUID tenantId, UUID productId) {
-        List<RetailBatch> fefo = batches.findFefoBatches(tenantId, productId, LocalDate.now());
-        if (fefo.isEmpty()) return 0L;
-        return toShillings(fefo.get(0).getUnitCost());
     }
 
     private long toShillings(BigDecimal value) {

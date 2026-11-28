@@ -57,6 +57,9 @@ public class PmPurchase {
     @Column(name = "items")
     private String items;
 
+    @Column(name = "category", length = 60)
+    private String category;
+
     @Column(name = "offline", nullable = false)
     private boolean offline;
 

@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
+import ExpiryChip from '../components/ExpiryChip';
 import Icon from '../components/Icon';
 import Layout from '../components/Layout';
 import PageHeader from '../components/PageHeader';
@@ -48,13 +49,14 @@ const productSku = (id: string, items: Row[]): string => {
     return item ? text(item.sku) : '';
 };
 
-const expiryInfo = (date: string): { tone: string; label: string } => {
-    if (!date) return { tone: 'badge-gray', label: 'No expiry' };
-    const days = Math.ceil((new Date(date).getTime() - Date.now()) / 86_400_000);
-    if (Number.isNaN(days) || days < 0) return { tone: 'badge-danger', label: 'Expired' };
-    if (days <= 30) return { tone: 'badge-warning', label: `${days}d left` };
-    return { tone: 'badge-success', label: text(date) };
-};
+const earliestBatch = (productId: string, batches: Row[]): Row | undefined => batches
+    .filter((batch) => text(batch.productId) === productId)
+    .sort((a, b) => text(a.expiryDate || '9999').localeCompare(text(b.expiryDate || '9999')))[0];
+
+const suggestedReorder = (row: Row): number => Math.max(
+    num(row.reorderLevel) * 2 - num(row.stockQuantity ?? row.quantity),
+    1,
+);
 
 export default function RetailInventory() {
     const [tab, setTab] = useState<Tab>('onhand');
@@ -191,6 +193,7 @@ export default function RetailInventory() {
                                         <tbody>
                                             {visibleItems.map((row) => {
                                                 const low = num(row.stockQuantity) <= num(row.reorderLevel);
+                                                const batch = earliestBatch(text(row.id), batches);
                                                 return (
                                                     <tr key={text(row.id)}>
                                                         <td><div className="table-cell-content"><TableIcon label="SKU" value={row.sku} /><span className="min-w-0 font-mono text-xs">{text(row.sku) || '—'}</span></div></td>
@@ -198,7 +201,20 @@ export default function RetailInventory() {
                                                         <td><div className="table-cell-content"><TableIcon label="On hand" value={row.stockQuantity} /><span className="min-w-0 font-semibold">{text(row.stockQuantity)}</span></div></td>
                                                         <td><div className="table-cell-content"><TableIcon label="Reorder at" value={row.reorderLevel} /><span className="min-w-0">{text(row.reorderLevel)}</span></div></td>
                                                         <td><div className="table-cell-content"><TableIcon label="Stock value" value={row.stockQuantity} /><span className="min-w-0">{money(num(row.stockQuantity) * num(row.unitCost ?? row.price))}</span></div></td>
-                                                        <td><div className="table-cell-content"><TableIcon label="Status" value={low ? 'REORDER' : 'ACTIVE'} /><span className="min-w-0"><span className={`badge ${low ? 'badge-warning' : 'badge-success'}`}>{low ? 'REORDER' : 'IN STOCK'}</span></span></div></td>
+                                                        <td>
+                                                            <div className="table-cell-content">
+                                                                <TableIcon label="Status" value={low ? 'REORDER' : 'ACTIVE'} />
+                                                                <span className="min-w-0 retail-status-cell">
+                                                                    <span className={`badge ${low ? 'badge-warning' : 'badge-success'}`}>{low ? 'REORDER' : 'IN STOCK'}</span>
+                                                                    {batch && (
+                                                                        <ExpiryChip
+                                                                            expiryDate={text(batch.expiryDate)}
+                                                                            quantity={num(batch.quantityRemaining ?? batch.quantity)}
+                                                                        />
+                                                                    )}
+                                                                </span>
+                                                            </div>
+                                                        </td>
                                                     </tr>
                                                 );
                                             })}
@@ -221,12 +237,36 @@ export default function RetailInventory() {
                             </div>
                             <div className="retail-panel-body">
                                 <div className="retail-detail-list">
-                                    {lowStockWatch.slice(0, 8).map((row, index) => (
-                                        <div className="retail-detail-row" key={text(row.productId ?? row.id) || index}>
-                                            <span><TableIcon label="Item" value={row.name ?? row.productId} />{productName(text(row.productId ?? row.id), items)}</span>
-                                            <strong>{text(row.stockQuantity ?? row.quantity)} / {text(row.reorderLevel) || '—'}</strong>
-                                        </div>
-                                    ))}
+                                    {lowStockWatch.slice(0, 8).map((row, index) => {
+                                        const productId = text(row.productId ?? row.id);
+                                        const name = text(row.name) || productName(productId, items);
+                                        const sku = text(row.sku) || productSku(productId, items);
+                                        const batch = earliestBatch(productId, batches);
+                                        const suggested = suggestedReorder(row);
+                                        return (
+                                            <div className="retail-reorder-suggestion" key={productId || index}>
+                                                <div className="retail-detail-row">
+                                                    <span>
+                                                        <TableIcon label="Item" value={row.name ?? productId} />
+                                                        {name}
+                                                        {batch && (
+                                                            <ExpiryChip
+                                                                expiryDate={text(batch.expiryDate)}
+                                                                quantity={num(batch.quantityRemaining ?? batch.quantity)}
+                                                            />
+                                                        )}
+                                                    </span>
+                                                    <strong>{text(row.stockQuantity ?? row.quantity)} / {text(row.reorderLevel) || '—'}</strong>
+                                                </div>
+                                                <div className="retail-reorder-actions">
+                                                    <span className="retail-reorder-copy">Suggested reorder · {sku || name} · {name}</span>
+                                                    <Link className="btn-outline btn-xs" to={`/purchase-requests?productId=${encodeURIComponent(productId)}&quantity=${suggested}`}>
+                                                        Open Purchase Requests
+                                                    </Link>
+                                                </div>
+                                            </div>
+                                        );
+                                    })}
                                     {lowStockWatch.length === 0 && (
                                         <div className="retail-alert retail-alert-info">
                                             <Icon name="CheckCircle" size={16} />
@@ -234,9 +274,12 @@ export default function RetailInventory() {
                                         </div>
                                     )}
                                 </div>
-                                <div className="retail-panel-footer mt-4 -mx-5 -mb-5">
+                                <div className="retail-panel-footer mt-4 -mx-5 -mb-5 retail-reorder-footer">
                                     <Link className="btn-outline w-full" to="/store-items">
                                         <Icon name="Truck" size={16} className="mr-2" /> Open stock desk
+                                    </Link>
+                                    <Link className="btn-outline w-full" to="/purchase-requests">
+                                        <Icon name="SealCheck" size={16} className="mr-2" /> Open purchase requests
                                     </Link>
                                 </div>
                             </div>
@@ -267,18 +310,25 @@ export default function RetailInventory() {
                                             </tr>
                                         </thead>
                                         <tbody>
-                                            {sortedBatches.map((row) => {
-                                                const expiry = expiryInfo(text(row.expiryDate));
-                                                return (
+                                            {sortedBatches.map((row) => (
                                                     <tr key={text(row.batchNumber) || text(row.id)}>
                                                         <td><div className="table-cell-content"><TableIcon label="Batch" value={row.batchNumber} /><span className="min-w-0 font-mono text-xs">{text(row.batchNumber) || '—'}</span></div></td>
                                                         <td><div className="table-cell-content"><TableIcon label="Item" value={row.productId} /><span className="min-w-0">{productName(text(row.productId), items)}<span className="block text-xs text-gray-400">{productSku(text(row.productId), items)}</span></span></div></td>
                                                         <td><div className="table-cell-content"><TableIcon label="Remaining" value={row.quantityRemaining ?? row.quantity} /><span className="min-w-0 font-semibold">{text(row.quantityRemaining ?? row.quantity)}</span></div></td>
-                                                        <td><div className="table-cell-content"><TableIcon label="Expiry" value={row.expiryDate} /><span className="min-w-0"><span className={`badge ${expiry.tone}`}>{expiry.label}</span></span></div></td>
-                                                        <td><div className="table-cell-content"><TableIcon label="Received" value={row.receivedAt} /><span className="min-w-0">{text(row.receivedAt).slice(0, 10) || '—'}</span></div></td>
-                                                    </tr>
-                                                );
-                                            })}
+                                                        <td>
+                                                        <div className="table-cell-content">
+                                                            <TableIcon label="Expiry" value={row.expiryDate} />
+                                                            <span className="min-w-0">
+                                                                <ExpiryChip
+                                                                    expiryDate={text(row.expiryDate)}
+                                                                    quantity={num(row.quantityRemaining ?? row.quantity)}
+                                                                />
+                                                            </span>
+                                                        </div>
+                                                    </td>
+                                                    <td><div className="table-cell-content"><TableIcon label="Received" value={row.receivedAt} /><span className="min-w-0">{text(row.receivedAt).slice(0, 10) || '—'}</span></div></td>
+                                                </tr>
+                                            ))}
                                             {sortedBatches.length === 0 && (
                                                 <TableEmptyState colSpan={5} icon="Stack" message="No FEFO batches have been received yet." />
                                             )}
@@ -305,7 +355,12 @@ export default function RetailInventory() {
                                     {sortedBatches.slice(0, 8).map((row, index) => (
                                         <div className="retail-detail-row" key={`${text(row.batchNumber)}-${index}`}>
                                             <span><TableIcon label="Batch" value={row.batchNumber} />{text(row.batchNumber) || 'Batch'}</span>
-                                            <strong className={`badge ${expiryInfo(text(row.expiryDate)).tone}`}>{expiryInfo(text(row.expiryDate)).label}</strong>
+                                            <strong>
+                                                <ExpiryChip
+                                                    expiryDate={text(row.expiryDate)}
+                                                    quantity={num(row.quantityRemaining ?? row.quantity)}
+                                                />
+                                            </strong>
                                         </div>
                                     ))}
                                     {sortedBatches.length === 0 && (

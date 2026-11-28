@@ -15,6 +15,8 @@ import org.example.school_wallet.common.error.Errors;
 import org.example.school_wallet.security.AuthenticatedUser;
 import org.example.school_wallet.security.CurrentUser;
 import org.example.school_wallet.security.ResourceAccessPolicy;
+import com.skulify.pocketmoney.school.SchoolPocketMoneySettingsResolver;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -30,6 +32,7 @@ public class CashWithdrawalService {
     private final StudentRepository students;
     private final NotificationService notifications;
     private final ResourceAccessPolicy access;
+    private final SchoolPocketMoneySettingsResolver schoolSettings;
 
     public CashWithdrawalService(
             EntityManager em,
@@ -39,6 +42,19 @@ public class CashWithdrawalService {
             StudentRepository students,
             NotificationService notifications,
             ResourceAccessPolicy access) {
+        this(em, support, pocket, teachers, students, notifications, access, null);
+    }
+
+    @Autowired
+    public CashWithdrawalService(
+            EntityManager em,
+            OperationsSupport support,
+            PocketMoneyService pocket,
+            TeacherRepository teachers,
+            StudentRepository students,
+            NotificationService notifications,
+            ResourceAccessPolicy access,
+            SchoolPocketMoneySettingsResolver schoolSettings) {
         this.em = em;
         this.support = support;
         this.pocket = pocket;
@@ -46,13 +62,15 @@ public class CashWithdrawalService {
         this.students = students;
         this.notifications = notifications;
         this.access = access;
+        this.schoolSettings = schoolSettings;
     }
 
     public CashWithdrawalRequest create(Map<String, Object> body) {
         AuthenticatedUser user = currentUser();
         Teacher teacher = currentTeacher(user);
-        if (teacher == null && !access.isPrivileged(user)) {
-            throw Errors.forbidden("TEACHER_REQUIRED", "Only a teacher can request school cash");
+        if (teacher == null && !access.isPrivileged(user) && !access.isCashRequestStaff(user)) {
+            throw Errors.forbidden(
+                    "TEACHER_REQUIRED", "Only authorised school staff can request school cash");
         }
         if (teacher == null) {
             UUID teacherId = support.uuid(body.get("teacherId"));
@@ -124,7 +142,9 @@ public class CashWithdrawalService {
     public CashWithdrawalRequest decide(UUID id, String decision, String note) {
         CashWithdrawalRequest request = find(id);
         AuthenticatedUser user = currentUser();
-        if (access.isTeacher(user) && !access.isPrivileged(user)) {
+        if ((access.isTeacher(user) || access.isCashRequestStaff(user))
+                && !access.isPrivileged(user)
+                && !access.isGuardian(user)) {
             throw Errors.forbidden("APPROVAL_REQUIRED", "A guardian or school admin must approve cash");
         }
         if (access.isGuardian(user)) {
@@ -140,6 +160,7 @@ public class CashWithdrawalService {
             if (card == null) {
                 throw Errors.notFound("CARD_NOT_FOUND", "The student has no active Haba card");
             }
+            enforceDailyCashLimit(student, request.getAmount());
             pocket.cashOut(
                     card.getId(),
                     request.getAmount(),
@@ -248,6 +269,35 @@ public class CashWithdrawalService {
 
     private String teacherName(Teacher teacher) {
         return (teacher.getFirstName() + " " + teacher.getLastName()).trim();
+    }
+
+    private void enforceDailyCashLimit(Student student, BigDecimal amount) {
+        if (schoolSettings == null || student == null || student.getTenantId() == null || amount == null) {
+            return;
+        }
+        long dailyCashLimit = schoolSettings.resolve(student.getTenantId()).dailyCashLimit();
+        if (dailyCashLimit <= 0) {
+            return;
+        }
+        java.time.Instant startOfDay = java.time.LocalDate.now(java.time.ZoneOffset.UTC)
+                .atStartOfDay().toInstant(java.time.ZoneOffset.UTC);
+        Object already = em.createQuery(
+                        """
+                        select coalesce(sum(r.amount), 0) from CashWithdrawalRequest r
+                        where r.studentId = :studentId
+                          and r.status in :statuses
+                          and r.createdAt >= :since
+                        """)
+                .setParameter("studentId", student.getId())
+                .setParameter("statuses", java.util.List.of(
+                        CashWithdrawalRequest.Status.APPROVED, CashWithdrawalRequest.Status.PAID))
+                .setParameter("since", startOfDay)
+                .getSingleResult();
+        long spent = already instanceof Number number ? number.longValue() : 0L;
+        long requested = amount.longValue();
+        if (spent + requested > dailyCashLimit) {
+            throw Errors.conflict("LIMIT_EXCEEDED", "Daily cash limit exceeded for this student");
+        }
     }
 
     private String defaultText(Object value, String fallback) {

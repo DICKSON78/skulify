@@ -54,6 +54,8 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.http.HttpHeaders;
+import org.springframework.http.HttpStatus;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.security.authentication.UsernamePasswordAuthenticationToken;
 import org.springframework.security.core.context.SecurityContextHolder;
@@ -521,6 +523,120 @@ class RetailIntegrationTest {
         }
     }
 
+    @Test
+    void purchaseOrderStatusFilterReturnsOnlyMatchingTenantOrders() {
+        authenticateStoreKeeper();
+        String sfx = suffix();
+        UUID productId = insertStoreItem("RET-SKU-FILTER-" + sfx, "Filtered item", 1000, 0, 1);
+        var supplier = retailService.createSupplier(
+                new com.skulify.retail.dto.RetailDtos.SupplierRequest(
+                        "SUP-FILTER-" + sfx, "Filter supplier", "0700", "filter@example.com", "ACTIVE"),
+                "sup-filter-" + sfx);
+
+        PurchaseOrderResponse openPo = createPo(productId, supplier.id(), sfx, "open");
+        PurchaseOrderResponse cancelPo = createPo(productId, supplier.id(), sfx, "cancel");
+        PurchaseOrderResponse approvePo = createPo(productId, supplier.id(), sfx, "approve");
+        retailService.cancelPurchaseOrder(cancelPo.id(), "po-filter-cancel-" + sfx);
+        retailService.approvePurchaseOrder(approvePo.id(), "po-filter-approve-" + sfx);
+
+        // A CANCELLED order belonging to another school must never leak into the filter.
+        UUID otherTenant = UUID.randomUUID();
+        insertTenant(otherTenant);
+        UUID foreignSupplier = UUID.randomUUID();
+        Timestamp now = Timestamp.from(Instant.now());
+        jdbc.update("""
+                insert into retail_suppliers
+                    (id, tenant_id, code, name, status, version, created_at, updated_at)
+                values (?, ?, ?, 'Foreign filter supplier', 'ACTIVE', 0, ?, ?)
+                """, foreignSupplier, otherTenant, "SUP-FOREIGN-" + sfx, now, now);
+        jdbc.update("""
+                insert into retail_purchase_orders
+                    (id, tenant_id, reference, supplier_id, status, total, version, created_at, updated_at)
+                values (?, ?, ?, ?, 'CANCELLED', 0, 0, ?, ?)
+                """, UUID.randomUUID(), otherTenant, "PO-FOREIGN-" + sfx, foreignSupplier, now, now);
+
+        assertEquals(3, retailService.listPurchaseOrders().size());
+        assertEquals(3, retailService.listPurchaseOrders(null).size());
+
+        List<PurchaseOrderResponse> cancelled = retailService.listPurchaseOrders("cancelled");
+        assertEquals(1, cancelled.size());
+        assertEquals(cancelPo.id(), cancelled.get(0).id());
+        assertEquals("CANCELLED", cancelled.get(0).status());
+
+        List<PurchaseOrderResponse> approved = retailService.listPurchaseOrders("APPROVED");
+        assertEquals(1, approved.size());
+        assertEquals(approvePo.id(), approved.get(0).id());
+
+        assertTrue(retailService.listPurchaseOrders("OPEN").stream()
+                .anyMatch(po -> po.id().equals(openPo.id())));
+        assertTrue(retailService.listPurchaseOrders("RECEIVED").isEmpty());
+    }
+
+    @Test
+    void invalidPurchaseOrderStatusIsRejectedWithBadRequest() {
+        authenticateStoreKeeper();
+        ApiException error = assertThrows(
+                ApiException.class, () -> retailService.listPurchaseOrders("SHIPPED"));
+        assertEquals(HttpStatus.BAD_REQUEST, error.getStatus());
+        assertEquals("INVALID_PO_STATUS", error.getCode());
+        assertTrue(error.getMessage().contains("PARTIALLY_RECEIVED"));
+
+        ApiException blank = assertThrows(
+                ApiException.class, () -> retailService.listPurchaseOrders("  "));
+        assertEquals("INVALID_PO_STATUS", blank.getCode());
+    }
+
+    @Test
+    void receiptDownloadEndpointReturnsThePrintHtmlWithAttachmentHeaders() {
+        String sfx = suffix();
+        UUID productId = insertStoreItem("RET-SKU-DL-" + sfx, "Receipt item", 1000, 5, 1);
+        insertBatch(productId, "DL-" + sfx, 5, LocalDate.now().plusDays(20));
+        SaleResponse sale = retailService.sale(saleRequest(productId, 1, null, "nonce-dl-" + sfx),
+                "ret-sale-download-" + sfx);
+
+        String printHtml = retailService.receiptHtml(sale.id());
+        var response = new RetailController(retailService).receiptDownload(sale.id());
+
+        assertEquals(HttpStatus.OK, response.getStatusCode());
+        assertEquals(printHtml, response.getBody());
+        assertTrue(printHtml.contains("SALES RECEIPT"));
+        assertEquals("text/html; charset=utf-8", response.getHeaders().getFirst(HttpHeaders.CONTENT_TYPE));
+        assertEquals("attachment; filename=\"" + RetailController.receiptDownloadFilename(sale.receiptNo()) + "\"",
+                response.getHeaders().getFirst(HttpHeaders.CONTENT_DISPOSITION));
+    }
+
+    @Test
+    void receiptDownloadHeadersUseSanitizedAttachmentFilename() {
+        String html = "<!doctype html><html><body>receipt</body></html>";
+        var response = RetailController.receiptDownloadResponse("RCT/../bad\"?1", html);
+
+        assertEquals(HttpStatus.OK, response.getStatusCode());
+        assertEquals(html, response.getBody());
+        assertEquals("text/html; charset=utf-8", response.getHeaders().getFirst(HttpHeaders.CONTENT_TYPE));
+        assertEquals("attachment; filename=\"skulify-receipt-RCT_.._bad__1.html\"",
+                response.getHeaders().getFirst(HttpHeaders.CONTENT_DISPOSITION));
+    }
+
+    @Test
+    void previewLineIncludesTheFefoBatchWarningFields() {
+        String sfx = suffix();
+        UUID productId = insertStoreItem("RET-SKU-PREV-BATCH-" + sfx, "Expiry item", 1000, 10, 2);
+        LocalDate earlyExpiry = LocalDate.now().plusDays(2);
+        String earlyBatch = "PREV-EARLY-" + sfx;
+        insertBatch(productId, earlyBatch, 3, earlyExpiry);
+        insertBatch(productId, "PREV-LATE-" + sfx, 7, LocalDate.now().plusDays(60));
+
+        PreviewResponse preview = retailService.preview(new PreviewRequest(
+                List.of(new PreviewItemRequest(productId, 4)), null));
+
+        assertEquals(1, preview.lines().size());
+        assertEquals(earlyBatch, preview.lines().get(0).batchNumber());
+        assertEquals(earlyExpiry, preview.lines().get(0).expiryDate());
+        assertEquals(10, preview.lines().get(0).availableStock());
+        assertEquals(preview.pricingFingerprint(), retailService.preview(new PreviewRequest(
+                List.of(new PreviewItemRequest(productId, 4)), null)).pricingFingerprint());
+    }
+
     // ---- helpers ----
 
     private String suffix() {
@@ -532,6 +648,13 @@ class RetailIntegrationTest {
         return new SaleRequest(studentId, cardUid, terminalCode, deviceKey,
                 List.of(new PreviewItemRequest(productId, quantity)), discountCode, null,
                 null, nonce, Instant.now());
+    }
+
+    private PurchaseOrderResponse createPo(UUID productId, UUID supplierId, String sfx, String tag) {
+        return retailService.createPurchaseOrder(new PurchaseOrderRequest(
+                supplierId, null, List.of(new PurchaseOrderItemRequest(
+                        productId, 1, new BigDecimal("100.00")))),
+                "po-filter-" + tag + "-" + sfx);
     }
 
     private void authenticateSuperAdmin() {

@@ -13,7 +13,8 @@ public final class RetailDtos {
     public record PreviewRequest(List<PreviewItemRequest> items, String discountCode) {}
     public record PreviewLineResponse(
             UUID productId, String sku, String name, int quantity,
-            long unitPrice, long lineTotal, int availableStock) {}
+            long unitPrice, long lineTotal, int availableStock,
+            String batchNumber, LocalDate expiryDate) {}
     public record PreviewResponse(
             String pricingFingerprint, long subtotal, long discount, long total, String currency,
             List<PreviewLineResponse> lines, String merchantCode, String terminalCode) {}

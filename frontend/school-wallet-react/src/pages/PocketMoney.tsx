@@ -138,7 +138,7 @@ function BankCard({
                 </div>
                 <div className="sk3-type">
                     Student bank card
-                    <span>Skulify card</span>
+                    <span>Student bank card</span>
                 </div>
             </div>
 
@@ -149,7 +149,10 @@ function BankCard({
                 </span>
             </div>
 
-            <div className="sk3-num">{uid || 'SKUL-NFC-0001'}</div>
+            <div>
+                <div className="sk3-lbl">Card UID (display only)</div>
+                <div className="sk3-num">{uid || 'SKUL-NFC-0001'}</div>
+            </div>
 
             <div className="sk3-bottom">
                 <div>
@@ -228,9 +231,12 @@ function TransactionTable({
 }
 
 export default function PocketMoney() {
-    const { can } = useAuth();
+    const { can, hasRole, user, selectedSchoolId } = useAuth();
     const posAllowed = can('/store-pos');
     const cashAllowed = can('/cash-requests');
+    const settingsAdmin = hasRole('SUPER_ADMIN') || hasRole('TENANT_ADMIN') || hasRole('HEAD_MASTER')
+        || hasRole('SECOND_MASTER') || hasRole('HEAD_TEACHER');
+    const settingsTenantId = user?.tenantId || selectedSchoolId || '';
 
     const [tab, setTab] = useState<PocketTab>('overview');
     const [cards, setCards] = useState<Row[]>([]);
@@ -254,6 +260,39 @@ export default function PocketMoney() {
     const [receipt, setReceipt] = useState<Row | null>(null);
     const [error, setError] = useState('');
     const [success, setSuccess] = useState('');
+    const [settingsFee, setSettingsFee] = useState('0.02');
+    const [settingsOfflineCap, setSettingsOfflineCap] = useState('10000');
+    const [settingsRefundWindow, setSettingsRefundWindow] = useState('30');
+    const [settingsDailyCashLimit, setSettingsDailyCashLimit] = useState('50000');
+    const [settingsCurrency, setSettingsCurrency] = useState('TZS');
+
+    const settingsRequest = async <T,>(path: string, init?: RequestInit): Promise<T> => {
+        const token = localStorage.getItem('school_wallet_access_token');
+        const tenant = localStorage.getItem('school_wallet_selected_tenant');
+        const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+        if (token) headers.Authorization = `Bearer ${token}`;
+        if (tenant) headers['X-Tenant-Id'] = tenant;
+        const response = await fetch(`/api/v1${path}`, { ...init, headers: { ...headers, ...(init?.headers as Record<string, string> | undefined) } });
+        if (!response.ok) {
+            let msg = `Request failed (${response.status})`;
+            try { const body = await response.json(); msg = body.detail ?? body.message ?? msg; } catch { /* ignore */ }
+            throw new Error(msg);
+        }
+        return response.json() as Promise<T>;
+    };
+
+    const loadSettings = useCallback(() => {
+        if (!settingsAdmin || !settingsTenantId) return;
+        settingsRequest<Row>(`/pocket-money/schools/${settingsTenantId}/settings`)
+            .then((row) => {
+                setSettingsFee(text(row.topupFeePercent ?? '0.02'));
+                setSettingsOfflineCap(text(row.offlineCap ?? '10000'));
+                setSettingsRefundWindow(text(row.refundWindowMinutes ?? '30'));
+                setSettingsDailyCashLimit(text(row.dailyCashLimit ?? '50000'));
+                setSettingsCurrency(text(row.currency ?? 'TZS'));
+            })
+            .catch(() => undefined);
+    }, [settingsAdmin, settingsTenantId]);
 
     const loadSupporting = useCallback(() => {
         api.list<Row>('store-items', 0, 100, '')
@@ -369,7 +408,8 @@ export default function PocketMoney() {
     useEffect(() => {
         loadCards();
         loadSupporting();
-    }, [loadCards, loadSupporting]);
+        loadSettings();
+    }, [loadCards, loadSupporting, loadSettings]);
 
     useEffect(() => {
         if (cardId) {
@@ -384,6 +424,29 @@ export default function PocketMoney() {
             await action();
             setSuccess(done);
             loadCard(cardId);
+        } catch (reason) {
+            setError(message(reason));
+        }
+    };
+
+    const saveSchoolSettings = async () => {
+        if (!settingsTenantId) return;
+        setError('');
+        setSuccess('');
+        try {
+            await settingsRequest(`/pocket-money/schools/${settingsTenantId}/settings`, {
+                method: 'PUT',
+                headers: { 'Idempotency-Key': idem() },
+                body: JSON.stringify({
+                    topupFeePercent: settingsFee,
+                    offlineCap: Number(settingsOfflineCap),
+                    refundWindowMinutes: Number(settingsRefundWindow),
+                    dailyCashLimit: Number(settingsDailyCashLimit),
+                    currency: settingsCurrency,
+                }),
+            });
+            setSuccess('School Pocket Money settings updated.');
+            loadSettings();
         } catch (reason) {
             setError(message(reason));
         }
@@ -615,7 +678,7 @@ export default function PocketMoney() {
                         <FormCard title="Weka Pocket Money" icon="Phone">
                             <p className="pocket-copy mb-4">
                                 Enter the amount, press <strong>PUSH USSD</strong>, then approve the prompt
-                                on the parent phone. The money moves straight onto the child&apos;s Skulify card.
+                                on the parent phone. The money moves straight onto the child&apos;s student bank card.
                             </p>
                             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                                 <label className="block">
@@ -772,6 +835,39 @@ export default function PocketMoney() {
                                 <Icon name="FloppyDisk" size={18} className="mr-2" /> Save limits
                             </button>
                         </FormCard>
+
+                        {settingsAdmin && settingsTenantId && (
+                            <FormCard title="School Pocket Money settings" icon="GearSix">
+                                <p className="pocket-copy mb-4">
+                                    Per-school fee and usage settings. Leave defaults unchanged unless this school needs its own policy.
+                                </p>
+                                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3">
+                                    <label className="block">
+                                        <span className="form-label">Top-up fee %</span>
+                                        <input className="form-input w-full" type="number" min="0" max="1" step="0.00001" value={settingsFee} onChange={(event) => setSettingsFee(event.target.value)} />
+                                    </label>
+                                    <label className="block">
+                                        <span className="form-label">Offline cap (TZS)</span>
+                                        <input className="form-input w-full" type="number" min="0" value={settingsOfflineCap} onChange={(event) => setSettingsOfflineCap(event.target.value)} />
+                                    </label>
+                                    <label className="block">
+                                        <span className="form-label">Refund window (min)</span>
+                                        <input className="form-input w-full" type="number" min="0" value={settingsRefundWindow} onChange={(event) => setSettingsRefundWindow(event.target.value)} />
+                                    </label>
+                                    <label className="block">
+                                        <span className="form-label">Daily cash limit (TZS)</span>
+                                        <input className="form-input w-full" type="number" min="0" value={settingsDailyCashLimit} onChange={(event) => setSettingsDailyCashLimit(event.target.value)} />
+                                    </label>
+                                    <label className="block">
+                                        <span className="form-label">Currency</span>
+                                        <input className="form-input w-full" value={settingsCurrency} onChange={(event) => setSettingsCurrency(event.target.value.toUpperCase())} />
+                                    </label>
+                                </div>
+                                <button type="button" onClick={() => void saveSchoolSettings()} className="btn-primary mt-4">
+                                    <Icon name="FloppyDisk" size={18} className="mr-2" /> Save school settings
+                                </button>
+                            </FormCard>
+                        )}
                     </div>
                 )}
 

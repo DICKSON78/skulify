@@ -1,5 +1,6 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
+import ExpiryChip from '../components/ExpiryChip';
 import Icon from '../components/Icon';
 import Layout from '../components/Layout';
 import PageHeader from '../components/PageHeader';
@@ -17,6 +18,12 @@ import {
 
 type Row = RetailRow;
 type CartLine = { productId: string; quantity: number };
+type DetectedBarcode = { rawValue: string };
+type BarcodeDetectorLike = { detect(source: HTMLVideoElement): Promise<DetectedBarcode[]> };
+type BarcodeDetectorCtor = new (options?: { formats?: string[] }) => BarcodeDetectorLike;
+
+const barcodeDetector = (): BarcodeDetectorCtor | undefined =>
+    (window as Window & { BarcodeDetector?: BarcodeDetectorCtor }).BarcodeDetector;
 
 const message = (reason: unknown): string =>
     reason instanceof Error ? reason.message : 'Request failed';
@@ -87,6 +94,12 @@ export default function RetailStorePos() {
     const [cards, setCards] = useState<Row[]>([]);
     const [students, setStudents] = useState<Row[]>([]);
     const [terminals, setTerminals] = useState<Row[]>([]);
+    const [batches, setBatches] = useState<Row[]>([]);
+    const [discounts, setDiscounts] = useState<Row[]>([]);
+    const [scanOpen, setScanOpen] = useState(false);
+    const [scanCode, setScanCode] = useState('');
+    const [scanNote, setScanNote] = useState('');
+    const [scanError, setScanError] = useState('');
     const [search, setSearch] = useState('');
     const [category, setCategory] = useState('');
     const [cart, setCart] = useState<CartLine[]>([]);
@@ -114,6 +127,12 @@ export default function RetailStorePos() {
     const checkoutNonce = useRef<string | null>(null);
     const checkoutTimestamp = useRef<string | null>(null);
     const returnKey = useRef<string | null>(null);
+    const searchRef = useRef<HTMLInputElement | null>(null);
+    const checkoutButtonRef = useRef<HTMLButtonElement | null>(null);
+    const videoRef = useRef<HTMLVideoElement | null>(null);
+    const scanStreamRef = useRef<MediaStream | null>(null);
+    const scanTimerRef = useRef<number | null>(null);
+    const resolveCodeRef = useRef<(code: string) => void>(() => undefined);
 
     const resetCheckoutIdentity = () => {
         checkoutKey.current = null;
@@ -148,6 +167,12 @@ export default function RetailStorePos() {
                     setTerminalCode((current) => current || text(asRows(rows)[0]?.code));
                 })
                 .catch(() => undefined));
+        retailApi.batches<Row[]>()
+            .then((rows) => setBatches(asRows(rows)))
+            .catch(() => undefined);
+        retailApi.discounts<Row[]>()
+            .then((rows) => setDiscounts(asRows(rows)))
+            .catch(() => undefined);
     }, []);
 
     useEffect(() => {
@@ -215,6 +240,118 @@ export default function RetailStorePos() {
             .filter((line) => line.quantity > 0));
         setPriceChanged(false);
     };
+
+    const stopCamera = useCallback(() => {
+        if (scanTimerRef.current !== null) {
+            window.clearInterval(scanTimerRef.current);
+            scanTimerRef.current = null;
+        }
+        scanStreamRef.current?.getTracks().forEach((track) => track.stop());
+        scanStreamRef.current = null;
+        if (videoRef.current) videoRef.current.srcObject = null;
+    }, []);
+
+    const closeScan = useCallback(() => {
+        setScanOpen(false);
+        stopCamera();
+    }, [stopCamera]);
+
+    const resolveCode = useCallback((raw: string) => {
+        const code = raw.trim();
+        if (!code) {
+            setScanError('Enter a SKU or barcode first.');
+            return;
+        }
+        const needle = code.toLowerCase();
+        const product = items.find((row) => [row.sku, row.barcode, row.code, row.productCode]
+            .some((candidate) => text(candidate).trim().toLowerCase() === needle));
+        if (!product) {
+            setScanError(`No product matches ${code}. Check the code and try again.`);
+            return;
+        }
+        setScanError('');
+        addItem(text(product.id), true);
+        closeScan();
+    }, [items, addItem, closeScan]);
+    resolveCodeRef.current = resolveCode;
+
+    const openScan = () => {
+        setScanCode('');
+        setScanError('');
+        setScanNote('Starting camera preview...');
+        setScanOpen(true);
+    };
+
+    useEffect(() => {
+        if (!scanOpen) {
+            stopCamera();
+            return;
+        }
+        let active = true;
+        const Detector = barcodeDetector();
+        if (!Detector || !navigator.mediaDevices?.getUserMedia) {
+            setScanNote('Camera scanning is not available here. Enter the SKU or barcode manually.');
+            return () => stopCamera();
+        }
+        navigator.mediaDevices.getUserMedia({ video: { facingMode: 'environment' } })
+            .then((stream) => {
+                if (!active) {
+                    stream.getTracks().forEach((track) => track.stop());
+                    return;
+                }
+                scanStreamRef.current = stream;
+                if (videoRef.current) {
+                    videoRef.current.srcObject = stream;
+                    void videoRef.current.play().catch(() => undefined);
+                }
+                setScanNote('Point the camera at a barcode, or enter the code below.');
+                const detector = new Detector({
+                    formats: ['ean_13', 'ean_8', 'upc_a', 'code_128', 'code_39', 'qr_code'],
+                });
+                scanTimerRef.current = window.setInterval(() => {
+                    const video = videoRef.current;
+                    if (!video || video.readyState < 2) return;
+                    void detector.detect(video)
+                        .then((codes) => {
+                            const raw = codes[0]?.rawValue;
+                            if (raw) resolveCodeRef.current(raw);
+                        })
+                        .catch(() => undefined);
+                }, 400);
+            })
+            .catch(() => {
+                if (active) {
+                    setScanNote('Camera access was denied or no camera was found. Enter the code manually.');
+                }
+            });
+        return () => {
+            active = false;
+            stopCamera();
+        };
+    }, [scanOpen, stopCamera]);
+
+    useEffect(() => stopCamera, [stopCamera]);
+
+    useEffect(() => {
+        if (receipt || returnSale || checkoutAlert || scanOpen) return;
+        const handleShortcut = (event: KeyboardEvent) => {
+            if (event.altKey || event.ctrlKey || event.metaKey) return;
+            const target = event.target as HTMLElement | null;
+            const typing = Boolean(target && (
+                ['INPUT', 'TEXTAREA', 'SELECT'].includes(target.tagName) || target.isContentEditable));
+            if (event.key === '/' && !typing) {
+                event.preventDefault();
+                searchRef.current?.focus();
+            }
+            if (event.key === 'F2') {
+                event.preventDefault();
+                checkoutButtonRef.current?.focus();
+                checkoutButtonRef.current?.scrollIntoView?.({ block: 'center' });
+            }
+        };
+        window.addEventListener('keydown', handleShortcut);
+        return () => window.removeEventListener('keydown', handleShortcut);
+    }, [receipt, returnSale, checkoutAlert, scanOpen]);
 
     const openReceipt = (sale: Row) => {
         const id = text(sale.id);
@@ -402,6 +539,26 @@ export default function RetailStorePos() {
     const selectedStudent = students.find((row) => text(row.id) === text(selectedCard?.studentId)
         || text(row.id) === studentId);
     const canCheckout = Boolean(cart.length && studentId && cardUid && terminalCode);
+    const activeDiscounts = discounts.filter((row) => {
+        if (text(row.status).toUpperCase() !== 'ACTIVE') return false;
+        const expiresAt = text(row.expiresAt);
+        if (!expiresAt) return true;
+        const expiry = new Date(expiresAt);
+        return !Number.isNaN(expiry.getTime()) && expiry.getTime() > Date.now();
+    });
+    const batchesByProduct = useMemo(() => {
+        const grouped = new Map<string, Row[]>();
+        batches.forEach((batch) => {
+            const productKey = text(batch.productId);
+            if (!productKey) return;
+            const list = grouped.get(productKey) ?? [];
+            list.push(batch);
+            grouped.set(productKey, list);
+        });
+        grouped.forEach((list) => list.sort((a, b) =>
+            text(a.expiryDate || '9999').localeCompare(text(b.expiryDate || '9999'))));
+        return grouped;
+    }, [batches]);
 
     return (
         <Layout>
@@ -427,6 +584,7 @@ export default function RetailStorePos() {
                             <div className="retail-search-row">
                                 <Icon name="MagnifyingGlass" size={18} className="text-muted" />
                                 <input
+                                    ref={searchRef}
                                     className="form-input"
                                     value={search}
                                     onChange={(event) => setSearch(event.target.value)}
@@ -439,7 +597,11 @@ export default function RetailStorePos() {
                                     placeholder="Scan barcode or search by name / SKU..."
                                     aria-label="Scan or search products"
                                 />
+                                <button type="button" className="btn-outline" onClick={openScan}>
+                                    <Icon name="Barcode" size={16} className="mr-2" /> Scan barcode
+                                </button>
                             </div>
+                            <p className="retail-shortcut-hint">Press / to search · F2 to checkout</p>
 
                             {categories.length > 0 && (
                                 <div className="retail-flow-steps mt-3">
@@ -609,6 +771,12 @@ export default function RetailStorePos() {
                                         const priced = previewLines.find((row) => text(row.productId) === line.productId);
                                         const product = items.find((row) => text(row.id) === line.productId);
                                         const unitPrice = num(priced?.unitPrice ?? product?.price);
+                                        const productBatches = batchesByProduct.get(line.productId) ?? [];
+                                        const availableStock = priced?.availableStock !== undefined
+                                            ? num(priced.availableStock)
+                                            : product ? num(product.stockQuantity) : null;
+                                        const lowStock = availableStock !== null
+                                            && availableStock <= Math.max(line.quantity, num(product?.reorderLevel));
                                         return (
                                             <div className="retail-cart-row" key={line.productId}>
                                                 <div className="retail-cart-row-main">
@@ -633,6 +801,20 @@ export default function RetailStorePos() {
                                                             <Icon name="Trash" size={14} />
                                                         </button>
                                                     </div>
+                                                    {(productBatches.length > 0 || lowStock) && (
+                                                        <div className="retail-cart-warnings">
+                                                            {productBatches.slice(0, 2).map((batch) => (
+                                                                <ExpiryChip
+                                                                    key={text(batch.batchNumber) || text(batch.id)}
+                                                                    expiryDate={text(batch.expiryDate)}
+                                                                    quantity={num(batch.quantityRemaining ?? batch.quantity)}
+                                                                />
+                                                            ))}
+                                                            {lowStock && (
+                                                                <span className="retail-stock-chip">only {availableStock} left</span>
+                                                            )}
+                                                        </div>
+                                                    )}
                                                 </div>
                                                 <div className="text-right">
                                                     <strong className="block text-sm">{money(priced?.lineTotal ?? unitPrice * line.quantity)}</strong>
@@ -654,7 +836,20 @@ export default function RetailStorePos() {
                             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                                 <label className="block">
                                     <span className="form-label">Discount code</span>
-                                    <input className="form-input w-full" value={discountCode} onChange={(event) => { resetCheckoutIdentity(); setDiscountCode(event.target.value); }} placeholder="Optional" />
+                                    <select
+                                        className="form-input w-full"
+                                        value={discountCode}
+                                        onChange={(event) => { resetCheckoutIdentity(); setDiscountCode(event.target.value); }}
+                                        aria-label="Discount code"
+                                    >
+                                        <option value="">No discount</option>
+                                        {activeDiscounts.map((row) => (
+                                            <option key={text(row.id) || text(row.code)} value={text(row.code)}>
+                                                {text(row.code)}
+                                                {text(row.kind) === 'PERCENT' ? ` · ${text(row.value)}% off` : ''}
+                                            </option>
+                                        ))}
+                                    </select>
                                 </label>
                                 <label className="block">
                                     <span className="form-label">Notes</span>
@@ -673,6 +868,7 @@ export default function RetailStorePos() {
                                 </div>
                             )}
                             <button
+                                ref={checkoutButtonRef}
                                 type="button"
                                 className="btn-primary w-full mt-4"
                                 disabled={busy || previewLoading || !canCheckout}
@@ -681,6 +877,7 @@ export default function RetailStorePos() {
                                 <Icon name={priceChanged ? 'ArrowClockwise' : 'Check'} size={18} className="mr-2" />
                                 {priceChanged ? 'Confirm new price' : 'Checkout card'}
                             </button>
+                            <p className="retail-shortcut-hint mt-2 text-right">Press F2 to checkout</p>
                         </div>
                     </section>
                 </div>
@@ -717,6 +914,61 @@ export default function RetailStorePos() {
                             >
                                 <Icon name="Wallet" size={16} className="mr-2" /> Open Pocket Money
                             </button>
+                        </div>
+                    </div>
+                </div>
+            )}
+
+            {scanOpen && (
+                <div className="modal-backdrop" role="presentation" onClick={(event) => { if (event.target === event.currentTarget) closeScan(); }}>
+                    <div className="modal-card retail-modal-card scan-modal-card" role="dialog" aria-modal="true" aria-label="Scan barcode">
+                        <div className="retail-modal-header">
+                            <h2 className="retail-panel-title">
+                                <span className="icon-tile"><Icon name="Barcode" size={18} /></span>
+                                Scan barcode
+                            </h2>
+                            <button type="button" className="modal-close" onClick={closeScan} aria-label="Close scanner"><Icon name="X" size={18} /></button>
+                        </div>
+                        <div className="retail-modal-body">
+                            <video
+                                ref={videoRef}
+                                className="scan-video"
+                                autoPlay
+                                playsInline
+                                muted
+                                aria-label="Camera barcode preview"
+                            />
+                            <p className="retail-scan-note">
+                                <Icon name="Info" size={14} />
+                                <span>{scanNote}</span>
+                            </p>
+                            <div className="retail-manual-scan">
+                                <input
+                                    className="form-input"
+                                    value={scanCode}
+                                    onChange={(event) => { setScanCode(event.target.value); setScanError(''); }}
+                                    onKeyDown={(event) => {
+                                        if (event.key === 'Enter') {
+                                            event.preventDefault();
+                                            resolveCode(scanCode);
+                                        }
+                                    }}
+                                    placeholder="Enter SKU or barcode"
+                                    aria-label="Barcode or SKU code"
+                                />
+                                <button type="button" className="btn-primary" onClick={() => resolveCode(scanCode)}>
+                                    <Icon name="Barcode" size={16} className="mr-2" /> Use code
+                                </button>
+                            </div>
+                            {scanError && (
+                                <p className="retail-scan-error" role="alert">
+                                    <Icon name="Warning" size={14} />
+                                    <span>{scanError}</span>
+                                </p>
+                            )}
+                        </div>
+                        <div className="retail-modal-footer">
+                            <button type="button" className="btn-outline" onClick={closeScan}>Close</button>
                         </div>
                     </div>
                 </div>
@@ -795,6 +1047,22 @@ export default function RetailStorePos() {
                                 }}
                             >
                                 <Icon name="ArrowCounterClockwise" size={16} className="mr-2" /> Return items
+                            </button>
+                            <button
+                                type="button"
+                                className="btn-outline"
+                                disabled={!text(receipt.id)}
+                                onClick={() => void retailApi.previewReceipt(text(receipt.id)).catch((reason) => setError(message(reason)))}
+                            >
+                                <Icon name="Eye" size={16} className="mr-2" /> Preview receipt
+                            </button>
+                            <button
+                                type="button"
+                                className="btn-outline"
+                                disabled={!text(receipt.id)}
+                                onClick={() => void retailApi.downloadReceipt(text(receipt.id)).catch((reason) => setError(message(reason)))}
+                            >
+                                <Icon name="DownloadSimple" size={16} className="mr-2" /> Download receipt
                             </button>
                             <button
                                 type="button"

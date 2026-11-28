@@ -342,8 +342,13 @@ public class PocketMoneyProvisioningService {
 
     private CardResponse toCardResponse(PmCard card) {
         return new CardResponse(
-                card.getId(), walletStudent(card.getWalletId()), card.getWalletId(),
-                card.getUidLabel(), card.getStatus().name(), card.getIssuedAt());
+                card.getId(),
+                walletStudent(card.getWalletId()),
+                card.getWalletId(),
+                card.getUidLabel(),
+                card.getUidLabel(),
+                card.getStatus().name(),
+                card.getIssuedAt());
     }
 
     private UUID walletStudent(UUID walletId) {

@@ -151,6 +151,25 @@ public final class RequestHashes {
                 nullSafe(actor)));
     }
 
+    public static String forSchoolSettings(
+            UUID tenantId,
+            String topupFeePercent,
+            Long offlineCap,
+            Integer refundWindowMinutes,
+            Long dailyCashLimit,
+            String currency,
+            UUID actor) {
+        return sha256(String.join("|",
+                "SCHOOL_POCKET_SETTINGS",
+                nullSafe(tenantId),
+                nullSafe(topupFeePercent),
+                nullSafe(offlineCap),
+                nullSafe(refundWindowMinutes),
+                nullSafe(dailyCashLimit),
+                nullSafe(currency),
+                nullSafe(actor)));
+    }
+
     private static String nullSafe(Object value) {
         return value == null ? "" : value.toString();
     }

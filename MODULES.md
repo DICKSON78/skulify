@@ -122,6 +122,16 @@ On success it writes a `PURCHASE` ledger row with `balanceAfter`, debits the car
 
 Common 409 conflicts: `INSUFFICIENT_BALANCE`, `SPENDING_LIMIT_EXCEEDED`, `OUT_OF_STOCK`. Common 400 errors: `CARD_NOT_ACTIVE`, `TERMINAL_INACTIVE`, `ITEM_INACTIVE`, `INVALID_QUANTITY`.
 
+### Ledger-backed Pocket Money
+
+The `/api/v1/pocket-money/...` module stores money in append-only `pm_*` tables. Corrections are reversing postings, never edits; the cached wallet balance is updated in the same transaction as its ledger entries; reconciliation jobs alert on mismatches; every write and webhook is idempotent; and balances may never go negative. Double-entry postings always balance.
+
+Per-school policy lives in `pm_schools` (`topup_fee_percent`, `offline_cap`, `refund_window_minutes`, `daily_cash_limit`, `currency`) and falls back to `skulify.pocket-money.*` properties. School administrators can read/update it through `GET`/`PUT /api/v1/pocket-money/schools/{tenantId}/settings`; `PUT` requires an `Idempotency-Key`, and superadmins must supply a real school tenant. Fee and limit changes never alter idempotency fingerprints for existing commands.
+
+Spending controls are enforced inside the locked wallet transaction: per-transaction/period limits, blocked categories, category daily/weekly/monthly caps (`pm_spending_category_limits`, V14), PIN threshold with hashed `pin_hash` and lockout, and the school offline cap. Purchase commands accept optional `category` and `pin`; retail checkout passes the product category (or `MIXED` for a multi-category basket). `uid_label` is display-only, exposed as `uidLabel`; the real identifier is the SHA-256 hash of the card UID/device key.
+
+Cash requests may also be created and confirmed by `CASHIER`, `STORE_KEEPER`, `ACCOUNTANT`, `REGISTRAR`, and `HR_MANAGER` staff. Guardian approval, payout reference, and teacher/staff confirmation of agent withdrawal remain unchanged, and the legacy cash-out path is the only debit route for that workflow.
+
 ## Library and computer lab
 
 1. Maintain `Book` catalogue rows with total/available copies and optional `digitalUrl`; register barcoded `BookCopy` rows.
@@ -237,7 +247,7 @@ Admins and registrars own planning and result actions; teachers may upload marks
 | --- | --- | --- |
 | `/pocket-money` | `PocketMoney.tsx` | Select child card, top up, set limits, view ledger |
 | `/library-desk` | `LibraryDesk.tsx` | Issue/return/renew books, reserve, book lab time |
-| `/store-pos` | `RetailStorePos.tsx` | Scan card UID, choose terminal and item, charge, view the 80 mm thermal-style receipt |
+| `/store-pos` | `RetailStorePos.tsx` | Camera/manual barcode scan, `/` and `F2` shortcuts, active discount picker, stock/expiry basket warnings, card checkout, and 80 mm receipt with print/preview/download/return |
 | `/operations-hub` | `OperationsHub.tsx` | Summary, quick links, approve requests, complete tasks |
 | `/timetable-generator` | `TimetableGenerator.tsx` | Choose class, days, and periods; generate a clash-free timetable |
 | `/marks-upload` | `MarksUpload.tsx` | Download/fill/upload the marks template, direct bulk entry, ranking and parent-letter summaries |
@@ -248,7 +258,11 @@ Admins and registrars own planning and result actions; teachers may upload marks
 | `/test/:token` | `TakeTest.tsx` | Public student test page: teacher code + registration number, timed questions, submission |
 | `/parent-letters` | `ResourcePage` | Index/create/edit page for automatically generated guardian letters |
 
+The retail screens share a two-column workbench. Barcode scanning uses the browser `BarcodeDetector` when available and always keeps a manual SKU/barcode fallback. Expiry chips use 7/30/90-day tiers, reorder suggestions link into `/purchase-requests?productId=...&quantity=...`, and purchase orders have a status filter plus a flat detail modal. All money remains server-authoritative; the UI warnings never bypass stock, expiry, balance, or idempotency checks.
+
 All other resources use the existing MTAI-style index cards/tables and create/edit pages. Custom pages reuse the same navy sidebar, palette, and shared CSS classes; no gradients were introduced. Sidebar group names are static section headers; every accessible module link is always visible underneath them, with no collapse state that can hide a module.
+
+The PWA is a hand-written app shell: `manifest.json` and `sw.js` live in both `public/` and the packaged `static/` directory. The cache is `skulify-v18`; it precaches only shell assets and bypasses `/api/` and `/actuator/` so tenant data is never served from the service worker.
 
 ## Automation
 
@@ -279,7 +293,7 @@ docker compose exec -T postgres psql -U school_wallet -d school_wallet \
   -c "select version, description, success from flyway_schema_history order by installed_rank;"
 ```
 
-Expected migrations: `1 foundation`, `1.1 school core`, `2 school workflows`, `3 operations`, `4 academic automation`, `5 parent portal testing`, `6 student location and rebrand`, `7 roles positions documents`, `8 cash withdrawal requests`, `9 pocket money init`, `10 student prefect roles`, `11 term attendance weeks`, `12 pocket money card labels`, all successful. For a production-style check, `BOOTSTRAP_ENABLED=false` leaves `app_users` at zero; the local always-on stack seeds 12 demo users instead.
+Expected migrations: `1 foundation`, `1.1 school core`, `2 school workflows`, `3 operations`, `4 academic automation`, `5 parent portal testing`, `6 student location and rebrand`, `7 roles positions documents`, `8 cash withdrawal requests`, `9 pocket money init`, `10 student prefect roles`, `11 term attendance weeks`, `12 pocket money card labels`, `13 retail engine`, `14 pocket money policy`, all successful. For a production-style check, `BOOTSTRAP_ENABLED=false` leaves `app_users` at zero; the local always-on stack seeds 12 demo users instead.
 
 ### Reconcile a card
 
@@ -329,6 +343,8 @@ Migration `V13__retail_engine.sql` adds retail suppliers, batches, stock movemen
 | `GET` | `/api/v1/retail/sales/{id}` | Sale detail |
 | `GET` | `/api/v1/retail/sales/{id}/receipt` | Receipt JSON |
 | `GET` | `/api/v1/retail/sales/{id}/receipt/print` | 80 mm thermal-style printable receipt |
+| `GET` | `/api/v1/retail/sales/{id}/receipt/preview` | Same receipt as inline HTML for preview |
+| `GET` | `/api/v1/retail/sales/{id}/receipt/download` | Same receipt as a sanitized `.html` attachment |
 | `POST` | `/api/v1/retail/sales/{id}/return` | Idempotent refund/return |
 | `POST` | `/api/v1/retail/stock/restock` | Manual restock batch |
 | `POST` | `/api/v1/retail/stock/adjust` | Stock adjustment with reason |
@@ -338,7 +354,7 @@ Migration `V13__retail_engine.sql` adds retail suppliers, batches, stock movemen
 | `GET` | `/api/v1/retail/low-stock` | Reorder alerts |
 | `GET/POST` | `/api/v1/retail/suppliers` | Supplier management |
 | `GET/POST` | `/api/v1/retail/discounts` | Discount management |
-| `GET/POST` | `/api/v1/retail/purchase-orders` | PO create/list |
+| `GET/POST` | `/api/v1/retail/purchase-orders` | PO create/list; `GET` accepts `?status=OPEN\|APPROVED\|PARTIALLY_RECEIVED\|RECEIVED\|CANCELLED` |
 | `GET` | `/api/v1/retail/purchase-orders/{id}` | PO detail |
 | `POST` | `/api/v1/retail/purchase-orders/{id}/approve` | Approve PO |
 | `POST` | `/api/v1/retail/purchase-orders/{id}/receive` | Receive PO into batches/stock |
@@ -348,10 +364,11 @@ Migration `V13__retail_engine.sql` adds retail suppliers, batches, stock movemen
 
 ### Verification performed
 
-- `SPRING_DEVTOOLS_RESTART_ENABLED=false ./gradlew test --no-daemon` — 76 tests, 0 failures (15 retail integration tests cover FEFO, refunds, reconciliation, idempotent replay, concurrent replay, refund-window/tenant guards, and superadmin school context).
+- `SPRING_DEVTOOLS_RESTART_ENABLED=false ./gradlew test --no-daemon` — 87 tests, 0 failures (retail integration tests cover FEFO, refunds, reconciliation, idempotent replay, concurrent replay, refund-window/tenant guards, PO status filtering, receipt download, and superadmin school context; Pocket Money policy tests cover per-school fee override, PIN threshold, blocked categories, migration columns, and cash-out staff roles).
 - `npm --prefix frontend/school-wallet-react run build` — passed; hashed assets synced to `src/main/resources/static/`.
-- Docker local stack — `skulify-app` and `skulify-postgres` healthy, Flyway history through `V13`, no host Postgres port.
-- API smoke — sale/replay/receipt/return/reconciliation/wallet ledger verified; replay returns the stored response without a second debit.
-- Receipt design check — the on-screen slip and print HTML mirror the POS reference: 80 mm white slip, centered Skulify mark/name/date/`SALES RECEIPT`, dashed metadata rules, `qty x unit` item lines, dotted separators, large `TOTAL TZS`, payment/balance block, and thank-you footer. The verification sale was returned through the normal refund flow and the wallet balance still equals the signed ledger sum.
+- Docker local stack — `skulify-app` and `skulify-postgres` healthy, Flyway history through `V14`, no host Postgres port.
+- API smoke — sale/replay/receipt/return/reconciliation/wallet ledger verified; replay returns the stored response without a second debit, and the demo wallet balance equals its signed ledger sum.
+- Receipt design check — the on-screen slip, print HTML, preview, and download mirror the POS reference: 80 mm white slip, centered Skulify mark/name/date/`SALES RECEIPT`, dashed metadata rules, `qty x unit` item lines, dotted separators, large `TOTAL TZS`, payment/balance block, and thank-you footer. The verification sale was returned through the normal refund flow.
 - Insufficient-balance checkout — `INSUFFICIENT_FUNDS` opens a flat modal with the backend message, keeps the basket intact, and offers an `Open Pocket Money` shortcut; other checkout errors remain inline notices.
-- Playwright UI check — all six Store & Inventory routes return `200`, no console/page errors, no visible UUIDs, sidebar contains exactly the six expected labels, PWA remains `skulify-v17`, and `/api/`/`/actuator/` bypass the service worker. A superadmin-specific check confirms the school switcher, `X-Tenant-Id` header, and successful POS preview.
+- Playwright UI check — all six Store & Inventory routes return `200`, no console/page errors, no visible UUIDs, sidebar contains the six expected module links plus all other module links, PWA cache is `skulify-v18`, and `/api/`/`/actuator/` bypass the service worker. A superadmin-specific check confirms the school switcher, `X-Tenant-Id` header, and successful POS preview.
+- Playwright remaining-features check — `/` focuses product search, `F2` focuses checkout, camera/manual barcode fallback adds a product, discount picker reprices, 7-day expiry chips and reorder suggestions show on inventory, PO status filter/detail hide UUIDs, and a reorder query prefills the purchase-order form.

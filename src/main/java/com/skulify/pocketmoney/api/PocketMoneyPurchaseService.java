@@ -14,6 +14,7 @@ import com.skulify.pocketmoney.merchant.PmMerchantRepository;
 import com.skulify.pocketmoney.purchase.PmPurchase;
 import com.skulify.pocketmoney.purchase.PmPurchaseRepository;
 import com.skulify.pocketmoney.purchase.PmPurchaseStatus;
+import com.skulify.pocketmoney.school.SchoolPocketMoneySettingsResolver;
 import com.skulify.pocketmoney.terminal.PmTerminal;
 import com.skulify.pocketmoney.terminal.PmTerminalRepository;
 import com.skulify.pocketmoney.terminal.PmTerminalStatus;
@@ -51,6 +52,7 @@ public class PocketMoneyPurchaseService {
     private final PmPurchaseRepository purchases;
     private final WalletService walletService;
     private final PocketMoneyProperties properties;
+    private final SchoolPocketMoneySettingsResolver schoolSettings;
     private final ResourceAccessPolicy accessPolicy;
     private final ObjectMapper objectMapper;
 
@@ -63,6 +65,7 @@ public class PocketMoneyPurchaseService {
             PmPurchaseRepository purchases,
             WalletService walletService,
             PocketMoneyProperties properties,
+            SchoolPocketMoneySettingsResolver schoolSettings,
             ResourceAccessPolicy accessPolicy,
             ObjectMapper objectMapper) {
         this.wallets = wallets;
@@ -73,6 +76,7 @@ public class PocketMoneyPurchaseService {
         this.purchases = purchases;
         this.walletService = walletService;
         this.properties = properties;
+        this.schoolSettings = schoolSettings;
         this.accessPolicy = accessPolicy;
         this.objectMapper = objectMapper;
     }
@@ -116,13 +120,18 @@ public class PocketMoneyPurchaseService {
             throw Errors.badRequest(
                     "CARD_STUDENT_MISMATCH", "Card does not belong to the selected student");
         }
-        if (valid.offline() && valid.amount() > properties.getOfflineCap()) {
+        long offlineCap = schoolSettings.resolve(tenantId).offlineCap();
+        if (valid.offline() && valid.amount() > offlineCap) {
             throw new PocketMoneyException(
                     PocketMoneyErrorCode.LIMIT_EXCEEDED, "Offline purchase exceeds the offline cap");
         }
 
         Instant requestTime = valid.requestTimestamp() == null ? Instant.now() : valid.requestTimestamp();
         String items = valid.items() == null ? "" : valid.items().trim();
+        String category = valid.category() == null || valid.category().isBlank()
+                ? null
+                : valid.category().trim().toUpperCase();
+        String pin = valid.pin() == null || valid.pin().isBlank() ? null : valid.pin().trim();
         String itemsFingerprint = PocketMoneyHashes.deterministicId("ITEMS", items).toString();
         PurchaseResult result = walletService.purchase(new PurchaseCommand(
                 wallet.getId(),
@@ -137,7 +146,9 @@ public class PocketMoneyPurchaseService {
                 valid.nonce(),
                 valid.offline(),
                 requestTime,
-                itemsFingerprint));
+                itemsFingerprint,
+                category,
+                pin));
 
         var existing = purchases.findByIdempotencyKey(idempotencyKey);
         if (existing.isPresent()) {
@@ -162,6 +173,7 @@ public class PocketMoneyPurchaseService {
         row.setBalanceAfter(result.balanceAfter());
         row.setStatus(PmPurchaseStatus.APPROVED);
         row.setItems(items.isBlank() ? null : jsonItems(items));
+        row.setCategory(category);
         row.setOffline(valid.offline());
         row.setNonce(valid.nonce());
         row.setRequestTimestamp(requestTime);

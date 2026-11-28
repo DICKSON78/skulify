@@ -13,6 +13,8 @@ import com.skulify.pocketmoney.ledger.LedgerPostingRequest;
 import com.skulify.pocketmoney.ledger.LedgerResult;
 import com.skulify.pocketmoney.ledger.LedgerService;
 import com.skulify.pocketmoney.ledger.PmIdempotencyKey;
+import com.skulify.pocketmoney.school.SchoolPocketMoneySettings;
+import com.skulify.pocketmoney.school.SchoolPocketMoneySettingsResolver;
 import jakarta.persistence.EntityExistsException;
 import java.math.BigDecimal;
 import java.math.RoundingMode;
@@ -27,6 +29,7 @@ import java.util.UUID;
 import org.hibernate.exception.ConstraintViolationException;
 import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
 
 /** Wallet-level commands built on the append-only ledger. */
 @Service
@@ -37,18 +40,24 @@ public class WalletService {
     private final WalletOpenTransaction walletOpenTransaction;
     private final IdempotencyKeyService idempotencyKeys;
     private final PocketMoneyProperties properties;
+    private final SchoolPocketMoneySettingsResolver schoolSettings;
+    private final SpendingRuleService spendingRules;
 
     public WalletService(
             WalletRepository walletRepository,
             LedgerService ledgerService,
             WalletOpenTransaction walletOpenTransaction,
             IdempotencyKeyService idempotencyKeys,
-            PocketMoneyProperties properties) {
+            PocketMoneyProperties properties,
+            SchoolPocketMoneySettingsResolver schoolSettings,
+            SpendingRuleService spendingRules) {
         this.walletRepository = walletRepository;
         this.ledgerService = ledgerService;
         this.walletOpenTransaction = walletOpenTransaction;
         this.idempotencyKeys = idempotencyKeys;
         this.properties = properties;
+        this.schoolSettings = schoolSettings;
+        this.spendingRules = spendingRules;
     }
 
     public PmWallet openWallet(OpenWalletCommand command) {
@@ -122,7 +131,8 @@ public class WalletService {
             return topUpResult(replay.get(), wallet, command.grossAmount(), 0L, command.grossAmount());
         }
 
-        long feeAmount = feeFor(command.grossAmount());
+        SchoolPocketMoneySettings settings = schoolSettings.resolve(wallet.getTenantId());
+        long feeAmount = feeFor(command.grossAmount(), settings.topupFeePercent());
         long netAmount = command.grossAmount() - feeAmount;
         if (netAmount <= 0) {
             throw invalid("top-up fee leaves no credit for the student wallet");
@@ -162,6 +172,7 @@ public class WalletService {
         return topUpResult(result, wallet, command.grossAmount(), feeAmount, netAmount);
     }
 
+    @Transactional
     public PurchaseResult purchase(PurchaseCommand command) {
         if (command == null || command.walletId() == null) {
             throw invalid("wallet is required");
@@ -187,20 +198,27 @@ public class WalletService {
             return purchaseResult(replay.get(), wallet, command.amount());
         }
 
-        if (wallet.getPerTxnLimit() > 0 && command.amount() > wallet.getPerTxnLimit()) {
-            throw new PocketMoneyException(
-                    PocketMoneyErrorCode.LIMIT_EXCEEDED, "Purchase exceeds the per-transaction limit");
-        }
+        PmWallet lockedWallet = walletRepository.findByIdForUpdate(wallet.getId())
+                .orElseThrow(() -> new PocketMoneyException(
+                        PocketMoneyErrorCode.WALLET_NOT_FOUND, "Wallet not found: " + wallet.getId()));
+        SchoolPocketMoneySettings settings = schoolSettings.resolve(lockedWallet.getTenantId());
+        spendingRules.enforcePurchase(
+                lockedWallet,
+                command.amount(),
+                command.category(),
+                command.pin(),
+                command.offline(),
+                settings);
 
         LedgerResult result = ledgerService.post(new LedgerPostingRequest(
                 command.idempotencyKey(),
                 "PURCHASE",
                 reference,
-                wallet.getTenantId(),
+                lockedWallet.getTenantId(),
                 command.createdBy(),
                 List.of(
                         LedgerPosting.walletPosting(
-                                wallet.getId(),
+                                lockedWallet.getId(),
                                 Direction.DEBIT,
                                 command.amount(),
                                 LedgerEntryType.PURCHASE,
@@ -213,7 +231,7 @@ public class WalletService {
                                 AccountCode.STUDENT_WALLET)),
                 metadata));
 
-        return purchaseResult(result, wallet, command.amount());
+        return purchaseResult(result, lockedWallet, command.amount());
     }
 
     public RefundResult refund(RefundCommand command) {
@@ -262,7 +280,7 @@ public class WalletService {
                     PocketMoneyErrorCode.REFUND_TIMESTAMP_REQUIRED,
                     "Original sale timestamp is required for refund");
         }
-        int windowMinutes = Math.max(0, properties.getRefundWindowMinutes());
+        int windowMinutes = Math.max(0, schoolSettings.resolve(wallet.getTenantId()).refundWindowMinutes());
         if (originalSaleAt.isBefore(Instant.now().minus(Duration.ofMinutes(windowMinutes)))) {
             throw new PocketMoneyException(
                     PocketMoneyErrorCode.REFUND_WINDOW_EXPIRED, "Refund window has expired");
@@ -335,13 +353,16 @@ public class WalletService {
         putIfPresent(metadata, "nonce", command.nonce());
         putIfPresent(metadata, "itemsFingerprint", command.itemsFingerprint());
         putIfPresent(metadata, "requestTimestamp", command.requestTimestamp());
+        putIfPresent(metadata, "category", command.category());
         metadata.put("offline", String.valueOf(command.offline()));
+        String category = command.category() == null || command.category().isBlank() ? "" : command.category().trim();
         metadata.put("businessFingerprint", "walletId=" + wallet.getId()
                 + "|amount=" + command.amount()
                 + "|cardUidHash=" + nullToEmpty(command.cardUidHash())
                 + "|terminalId=" + nullToEmpty(command.terminalId())
                 + "|nonce=" + nullToEmpty(command.nonce())
-                + "|offline=" + command.offline());
+                + "|offline=" + command.offline()
+                + (category.isEmpty() ? "" : "|category=" + category));
         return Map.copyOf(metadata);
     }
 
@@ -369,8 +390,8 @@ public class WalletService {
                 .getOrDefault(LedgerResult.amountKey(type, accountCode), fallback);
     }
 
-    private long feeFor(long grossAmount) {
-        BigDecimal percent = properties.getTopupFeePercent();
+    private long feeFor(long grossAmount, BigDecimal configuredPercent) {
+        BigDecimal percent = configuredPercent == null ? properties.getTopupFeePercent() : configuredPercent;
         if (percent == null || percent.signum() < 0 || percent.compareTo(BigDecimal.ONE) > 0) {
             throw invalid("top-up fee percent must be between 0 and 1");
         }

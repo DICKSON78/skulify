@@ -20,7 +20,9 @@ public record PurchaseCommand(
         String nonce,
         boolean offline,
         Instant requestTimestamp,
-        String itemsFingerprint) {
+        String itemsFingerprint,
+        String category,
+        String pin) {
 
     public PurchaseCommand(
             UUID walletId,
@@ -30,6 +32,25 @@ public record PurchaseCommand(
             String idempotencyKey,
             UUID createdBy) {
         this(walletId, amount, merchantId, terminalId, idempotencyKey, createdBy,
-                null, null, null, null, false, null, null);
+                null, null, null, null, false, null, null, null, null);
+    }
+
+    public PurchaseCommand(
+            UUID walletId,
+            long amount,
+            UUID merchantId,
+            UUID terminalId,
+            String idempotencyKey,
+            UUID createdBy,
+            UUID cardId,
+            String cardUidHash,
+            String terminalCode,
+            String nonce,
+            boolean offline,
+            Instant requestTimestamp,
+            String itemsFingerprint) {
+        this(walletId, amount, merchantId, terminalId, idempotencyKey, createdBy,
+                cardId, cardUidHash, terminalCode, nonce, offline, requestTimestamp, itemsFingerprint,
+                null, null);
     }
 }

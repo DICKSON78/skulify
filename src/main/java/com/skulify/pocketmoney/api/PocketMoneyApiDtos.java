@@ -84,8 +84,18 @@ public final class PocketMoneyApiDtos {
             UUID studentId,
             UUID walletId,
             String uid,
+            String uidLabel,
             String status,
             Instant issuedAt) {
+        public CardResponse(
+                UUID id,
+                UUID studentId,
+                UUID walletId,
+                String uid,
+                String status,
+                Instant issuedAt) {
+            this(id, studentId, walletId, uid, uid, status, issuedAt);
+        }
     }
 
     public record MerchantRequest(String code, String name, String category) {
@@ -114,7 +124,22 @@ public final class PocketMoneyApiDtos {
             String items,
             boolean offline,
             String nonce,
-            Instant requestTimestamp) {
+            Instant requestTimestamp,
+            String category,
+            String pin) {
+        public PurchaseRequest(
+                UUID studentId,
+                String cardUid,
+                String terminalCode,
+                String deviceKey,
+                long amount,
+                String items,
+                boolean offline,
+                String nonce,
+                Instant requestTimestamp) {
+            this(studentId, cardUid, terminalCode, deviceKey, amount, items, offline, nonce, requestTimestamp,
+                    null, null);
+        }
     }
 
     public record PurchaseResponse(
@@ -135,5 +160,22 @@ public final class PocketMoneyApiDtos {
             Long weeklyLimit,
             Long monthlyLimit,
             Long perTransactionLimit) {
+    }
+
+    public record SchoolSettingsResponse(
+            UUID tenantId,
+            java.math.BigDecimal topupFeePercent,
+            long offlineCap,
+            int refundWindowMinutes,
+            long dailyCashLimit,
+            String currency) {
+    }
+
+    public record UpdateSchoolSettingsRequest(
+            java.math.BigDecimal topupFeePercent,
+            Long offlineCap,
+            Integer refundWindowMinutes,
+            Long dailyCashLimit,
+            String currency) {
     }
 }

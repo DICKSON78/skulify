@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
+import ExpiryChip from '../components/ExpiryChip';
 import Icon from '../components/Icon';
 import Layout from '../components/Layout';
 import PageHeader from '../components/PageHeader';
@@ -38,14 +39,6 @@ const supplierName = (id: string, suppliers: Row[]): string => {
 const productName = (id: string, items: Row[]): string => {
     const item = items.find((row) => text(row.id) === id);
     return item ? text(item.name) || text(item.sku) : '—';
-};
-
-const expiryTone = (date: string): string => {
-    if (!date) return 'badge-gray';
-    const days = Math.ceil((new Date(date).getTime() - Date.now()) / 86_400_000);
-    if (Number.isNaN(days) || days < 0) return 'badge-danger';
-    if (days <= 30) return 'badge-warning';
-    return 'badge-success';
 };
 
 const daysLeft = (date: string): number => {
@@ -365,6 +358,11 @@ export default function RetailStoreItems() {
                                             <label className="block">
                                                 <span className="form-label">Expiry date</span>
                                                 <input className="form-input w-full" type="date" value={restock.expiryDate} onChange={(event) => setRestock((current) => ({ ...current, expiryDate: event.target.value }))} />
+                                                {restock.expiryDate && (
+                                                    <span className="retail-restock-expiry">
+                                                        <ExpiryChip expiryDate={restock.expiryDate} label="New batch" />
+                                                    </span>
+                                                )}
                                             </label>
                                         </div>
                                         <div className="grid grid-cols-2 gap-3">
@@ -461,7 +459,17 @@ export default function RetailStoreItems() {
                                                     <td><div className="table-cell-content"><TableIcon label="Item" value={row.productId} /><span className="min-w-0">{productName(text(row.productId), items)}</span></div></td>
                                                     <td><div className="table-cell-content"><TableIcon label="Remaining" value={row.quantityRemaining ?? row.quantity} /><span className="min-w-0 font-semibold">{text(row.quantityRemaining ?? row.quantity)}</span></div></td>
                                                     <td><div className="table-cell-content"><TableIcon label="Unit cost" value={row.unitCost} /><span className="min-w-0">{money(row.unitCost)}</span></div></td>
-                                                    <td><div className="table-cell-content"><TableIcon label="Expiry" value={row.expiryDate} /><span className="min-w-0">{text(row.expiryDate) ? <span className={`badge ${expiryTone(text(row.expiryDate))}`}>{text(row.expiryDate)}</span> : '—'}</span></div></td>
+                                                    <td>
+                                                        <div className="table-cell-content">
+                                                            <TableIcon label="Expiry" value={row.expiryDate} />
+                                                            <span className="min-w-0">
+                                                                <ExpiryChip
+                                                                    expiryDate={text(row.expiryDate)}
+                                                                    quantity={num(row.quantityRemaining ?? row.quantity)}
+                                                                />
+                                                            </span>
+                                                        </div>
+                                                    </td>
                                                     <td><div className="table-cell-content"><TableIcon label="Supplier" value={row.supplierId} /><span className="min-w-0">{supplierName(text(row.supplierId), suppliers)}</span></div></td>
                                                     <td><div className="table-cell-content"><TableIcon label="Reference" value={row.reference} /><span className="min-w-0 font-mono text-xs">{text(row.reference) || text(row.source) || '—'}</span></div></td>
                                                 </tr>
@@ -488,7 +496,12 @@ export default function RetailStoreItems() {
                                     {expiryWatch.map((row, index) => (
                                         <div className="retail-detail-row" key={`${text(row.batchNumber)}-${index}`}>
                                             <span><TableIcon label="Batch" value={row.batchNumber} />{text(row.batchNumber) || 'Batch'}</span>
-                                            <strong className={`badge ${expiryTone(text(row.expiryDate))}`}>{text(row.expiryDate)}</strong>
+                                            <strong>
+                                                <ExpiryChip
+                                                    expiryDate={text(row.expiryDate)}
+                                                    quantity={num(row.quantityRemaining ?? row.quantity)}
+                                                />
+                                            </strong>
                                         </div>
                                     ))}
                                     {expiryWatch.length === 0 && (

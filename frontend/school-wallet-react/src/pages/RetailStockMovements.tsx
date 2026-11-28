@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
+import ExpiryChip from '../components/ExpiryChip';
 import Icon from '../components/Icon';
 import Layout from '../components/Layout';
 import PageHeader from '../components/PageHeader';
@@ -53,6 +54,7 @@ const MOVEMENT_TYPES = ['RESTOCK', 'SALE', 'RETURN', 'WRITE_OFF', 'ADJUST'];
 export default function RetailStockMovements() {
     const [movements, setMovements] = useState<Row[]>([]);
     const [items, setItems] = useState<Row[]>([]);
+    const [batches, setBatches] = useState<Row[]>([]);
     const [productId, setProductId] = useState('');
     const [type, setType] = useState('');
     const [reconRows, setReconRows] = useState<Row[]>([]);
@@ -66,10 +68,12 @@ export default function RetailStockMovements() {
             retailApi.stockMovements<Row[]>(),
             api.list<Row>('store-items', 0, 200, ''),
             retailApi.reconciliation<Row>().catch(() => null),
+            retailApi.batches<Row[]>().catch(() => []),
         ])
-            .then(([rows, page, recon]) => {
+            .then(([rows, page, recon, batchRows]) => {
                 setMovements(asRows(rows));
                 setItems(page.content);
+                setBatches(asRows(batchRows));
                 setReconRows(Array.isArray(recon)
                     ? asRows(recon)
                     : asRows(recon?.items ?? recon?.rows ?? recon?.products ?? recon?.details));
@@ -92,6 +96,11 @@ export default function RetailStockMovements() {
     const itemSku = (id: string): string => {
         const item = items.find((row) => text(row.id) === id);
         return item ? text(item.sku) : '';
+    };
+    const batchFor = (movement: Row): Row | undefined => {
+        const batchNumber = text(movement.batchNumber);
+        return batches.find((batch) => batchNumber && text(batch.batchNumber) === batchNumber)
+            ?? batches.find((batch) => text(batch.productId) === text(movement.productId));
     };
     const visible = movements.filter((row) =>
         (!productId || text(row.productId) === productId)
@@ -179,19 +188,33 @@ export default function RetailStockMovements() {
                                         </tr>
                                     </thead>
                                     <tbody>
-                                        {visible.map((row) => (
+                                        {visible.map((row) => {
+                                            const batch = batchFor(row);
+                                            return (
                                             <tr key={text(row.id)}>
                                                 <td><div className="table-cell-content"><TableIcon label="Reference" value={row.reference} /><span className="min-w-0 font-mono text-xs">{safeText(row.reference) || '—'}</span></div></td>
                                                 <td><div className="table-cell-content"><TableIcon label="Item" value={row.productId} /><span className="min-w-0 font-semibold">{itemName(text(row.productId))}<span className="block text-xs text-gray-400">{itemSku(text(row.productId))}</span></span></div></td>
                                                 <td><div className="table-cell-content"><TableIcon label="Type" value={row.type} /><span className="min-w-0"><span className={`badge ${typeTone(text(row.type))}`}>{text(row.type) || 'ADJUST'}</span></span></div></td>
                                                 <td><div className="table-cell-content"><TableIcon label="Quantity" value={row.quantity} /><span className="min-w-0 font-semibold">{num(row.quantity) > 0 ? `+${num(row.quantity)}` : num(row.quantity)}</span></div></td>
                                                 <td><div className="table-cell-content"><TableIcon label="Balance after" value={row.quantityAfter} /><span className="min-w-0">{text(row.quantityAfter) || '—'}</span></div></td>
-                                                <td><div className="table-cell-content"><TableIcon label="Batch" value={row.batchNumber} /><span className="min-w-0 font-mono text-xs">{safeText(row.batchNumber) || '—'}</span></div></td>
+                                                <td>
+                                                    <div className="table-cell-content">
+                                                        <TableIcon label="Batch" value={row.batchNumber} />
+                                                        <span className="min-w-0 font-mono text-xs">{safeText(row.batchNumber) || '—'}</span>
+                                                        {batch && (
+                                                            <ExpiryChip
+                                                                expiryDate={text(batch.expiryDate)}
+                                                                quantity={num(batch.quantityRemaining ?? batch.quantity)}
+                                                            />
+                                                        )}
+                                                    </div>
+                                                </td>
                                                 <td><div className="table-cell-content"><TableIcon label="Reason" value={row.reason} /><span className="min-w-0 text-muted">{safeText(row.reason) || '—'}</span></div></td>
                                                 <td><div className="table-cell-content"><TableIcon label="Recorded by" value={row.performedBy} /><span className="min-w-0">{safeText(row.performedBy) || '—'}</span></div></td>
                                                 <td><div className="table-cell-content"><TableIcon label="Date" value={row.createdAt} /><span className="min-w-0">{text(row.createdAt).slice(0, 16).replace('T', ' ') || '—'}</span></div></td>
                                             </tr>
-                                        ))}
+                                            );
+                                        })}
                                         {visible.length === 0 && (
                                             <TableEmptyState colSpan={9} icon="Truck" message={movements.length ? 'No movements match these filters.' : 'No stock movements recorded yet.'} />
                                         )}

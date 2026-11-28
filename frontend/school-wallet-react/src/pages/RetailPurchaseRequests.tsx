@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { useSearchParams } from 'react-router-dom';
 import Icon from '../components/Icon';
 import Layout from '../components/Layout';
 import PageHeader from '../components/PageHeader';
@@ -12,6 +13,8 @@ type Tab = 'orders' | 'suppliers' | 'discounts';
 type DraftLine = { productId: string; quantity: string; unitCost: string };
 type ReceiveValue = { quantity: string; batchNumber: string; expiryDate: string };
 type Receiving = { order: Row; lines: Row[]; values: Record<string, ReceiveValue> };
+
+const STATUS_FILTERS = ['All', 'OPEN', 'APPROVED', 'PARTIALLY_RECEIVED', 'RECEIVED', 'CANCELLED'];
 
 const message = (reason: unknown): string =>
     reason instanceof Error ? reason.message : 'Request failed';
@@ -56,6 +59,11 @@ export default function RetailPurchaseRequests() {
     });
     const [discountForm, setDiscountForm] = useState({ code: '', kind: 'PERCENT', value: '', expiresAt: '', status: 'ACTIVE' });
     const [receiving, setReceiving] = useState<Receiving | null>(null);
+    const [statusFilter, setStatusFilter] = useState('All');
+    const [orderDetail, setOrderDetail] = useState<Row | null>(null);
+    const [searchParams] = useSearchParams();
+    const productIdParam = text(searchParams.get('productId'));
+    const quantityParam = text(searchParams.get('quantity'));
     const [error, setError] = useState('');
     const [success, setSuccess] = useState('');
     const [busy, setBusy] = useState(false);
@@ -102,6 +110,15 @@ export default function RetailPurchaseRequests() {
     useEffect(() => {
         load();
     }, [load]);
+
+    useEffect(() => {
+        if (!productIdParam) return;
+        const quantity = Math.max(num(quantityParam), 1);
+        setOrderDraft((current) => ({
+            ...current,
+            lines: [{ productId: productIdParam, quantity: String(quantity), unitCost: '' }],
+        }));
+    }, [productIdParam, quantityParam]);
 
     const run = async (action: () => Promise<unknown>, done: string, after?: () => void) => {
         setError('');
@@ -225,6 +242,16 @@ export default function RetailPurchaseRequests() {
         setReceiving({ order: detail, lines, values });
     };
 
+    const openDetails = async (order: Row) => {
+        setError('');
+        setSuccess('');
+        const id = text(order.id);
+        const detail = id
+            ? await retailApi.purchaseOrder<Row>(id).catch(() => order)
+            : order;
+        setOrderDetail(detail);
+    };
+
     const receive = () => run(async () => {
         if (!receiving) return;
         const id = text(receiving.order.id);
@@ -248,6 +275,9 @@ export default function RetailPurchaseRequests() {
         setReceiving(null);
     }, 'Receipt recorded. Batches, stock and the movement ledger are updated.');
 
+    const visibleOrders = statusFilter === 'All'
+        ? orders
+        : orders.filter((row) => text(row.status) === statusFilter);
     const pending = orders.filter((row) => text(row.status) === 'OPEN').length;
     const approved = orders.filter((row) => ['APPROVED', 'PARTIALLY_RECEIVED'].includes(text(row.status))).length;
     const received = orders.filter((row) => text(row.status) === 'RECEIVED').length;
@@ -301,6 +331,19 @@ export default function RetailPurchaseRequests() {
                                     <Icon name="CaretRight" size={12} />
                                     <span className="retail-flow-step"><Icon name="Truck" size={14} /> Receive</span>
                                 </div>
+                                <label className="block mb-4 retail-status-filter">
+                                    <span className="form-label">Status filter</span>
+                                    <select
+                                        className="form-input"
+                                        value={statusFilter}
+                                        onChange={(event) => setStatusFilter(event.target.value)}
+                                        aria-label="Filter orders by status"
+                                    >
+                                        {STATUS_FILTERS.map((value) => (
+                                            <option key={value} value={value}>{value}</option>
+                                        ))}
+                                    </select>
+                                </label>
                                 <div className="re-table-wrap">
                                     <table className="re-table">
                                         <thead>
@@ -313,7 +356,7 @@ export default function RetailPurchaseRequests() {
                                             </tr>
                                         </thead>
                                         <tbody>
-                                            {orders.map((order) => {
+                                            {visibleOrders.map((order) => {
                                                 const status = text(order.status);
                                                 const id = text(order.id);
                                                 return (
@@ -326,6 +369,7 @@ export default function RetailPurchaseRequests() {
                                                             <div className="table-cell-content">
                                                                 <TableIcon label="Action" value={status} />
                                                                 <span className="min-w-0 flex flex-wrap gap-2">
+                                                                    <button type="button" className="btn-outline btn-xs" onClick={() => void openDetails(order)}>Details</button>
                                                                     {status === 'OPEN' && (
                                                                         <button type="button" className="btn-primary btn-xs" disabled={busy} onClick={() => void approve(order)}>Approve</button>
                                                                     )}
@@ -344,8 +388,14 @@ export default function RetailPurchaseRequests() {
                                                     </tr>
                                                 );
                                             })}
-                                            {orders.length === 0 && (
-                                                <TableEmptyState colSpan={5} icon="SealCheck" message="No purchase orders yet. Add a supplier and create the first order." />
+                                            {visibleOrders.length === 0 && (
+                                                <TableEmptyState
+                                                    colSpan={5}
+                                                    icon="SealCheck"
+                                                    message={orders.length
+                                                        ? 'No orders match this status filter.'
+                                                        : 'No purchase orders yet. Add a supplier and create the first order.'}
+                                                />
                                             )}
                                         </tbody>
                                     </table>
@@ -635,6 +685,61 @@ export default function RetailPurchaseRequests() {
                     </div>
                 )}
             </div>
+
+            {orderDetail && (
+                <div className="modal-backdrop" role="presentation" onClick={(event) => { if (event.target === event.currentTarget) setOrderDetail(null); }}>
+                    <div className="modal-card retail-modal-card" role="dialog" aria-modal="true" aria-label="Order details">
+                        <div className="retail-modal-header">
+                            <h2 className="retail-panel-title">
+                                <span className="icon-tile"><Icon name="ClipboardText" size={18} /></span>
+                                Order · {text(orderDetail.reference) || 'Purchase order'}
+                            </h2>
+                            <button type="button" className="modal-close" onClick={() => setOrderDetail(null)} aria-label="Close details"><Icon name="X" size={18} /></button>
+                        </div>
+                        <div className="retail-modal-body">
+                            <div className="retail-keyval-grid">
+                                <div className="retail-keyval"><span>Reference</span><strong className="font-mono">{text(orderDetail.reference) || '—'}</strong></div>
+                                <div className="retail-keyval"><span>Supplier</span><strong>{text(orderDetail.supplierName) || supplierName(text(orderDetail.supplierId))}</strong></div>
+                                <div className="retail-keyval"><span>Status</span><strong><span className={`badge ${statusTone(text(orderDetail.status))}`}>{text(orderDetail.status) || 'OPEN'}</span></strong></div>
+                                <div className="retail-keyval"><span>Total</span><strong>{money(orderDetail.total)}</strong></div>
+                                <div className="retail-keyval"><span>Created</span><strong>{text(orderDetail.createdAt).slice(0, 16).replace('T', ' ') || '—'}</strong></div>
+                                <div className="retail-keyval"><span>Approved</span><strong>{text(orderDetail.approvedAt).slice(0, 16).replace('T', ' ') || '—'}</strong></div>
+                            </div>
+                            {text(orderDetail.notes) && (
+                                <p className="retail-detail-note"><span className="form-label">Notes</span>{text(orderDetail.notes)}</p>
+                            )}
+                            <div className="re-table-wrap mt-4">
+                                <table className="re-table">
+                                    <thead>
+                                        <tr>
+                                            <th><span className="table-col"><TableIcon label="Item" /><span>Item</span></span></th>
+                                            <th><span className="table-col"><TableIcon label="Quantity" /><span>Qty / received</span></span></th>
+                                            <th><span className="table-col"><TableIcon label="Cost" /><span>Unit cost</span></span></th>
+                                            <th><span className="table-col"><TableIcon label="Total" /><span>Line total</span></span></th>
+                                        </tr>
+                                    </thead>
+                                    <tbody>
+                                        {orderLines(orderDetail).map((line, index) => (
+                                            <tr key={text(line.id) || index}>
+                                                <td><div className="table-cell-content"><TableIcon label="Item" value={line.productId} /><span className="min-w-0 font-semibold">{text(line.productName) || productName(text(line.productId))}<span className="block text-xs text-gray-400">{text(line.sku) || productSku(text(line.productId))}</span></span></div></td>
+                                                <td><div className="table-cell-content"><TableIcon label="Quantity" value={line.quantity} /><span className="min-w-0">{text(line.quantity)} / {text(line.quantityReceived ?? 0)}</span></div></td>
+                                                <td><div className="table-cell-content"><TableIcon label="Cost" value={line.unitCost} /><span className="min-w-0">{money(line.unitCost)}</span></div></td>
+                                                <td><div className="table-cell-content"><TableIcon label="Total" value={line.lineTotal} /><span className="min-w-0">{money(line.lineTotal)}</span></div></td>
+                                            </tr>
+                                        ))}
+                                        {orderLines(orderDetail).length === 0 && (
+                                            <TableEmptyState colSpan={4} icon="ClipboardText" message="Order lines are not available for this order." />
+                                        )}
+                                    </tbody>
+                                </table>
+                            </div>
+                        </div>
+                        <div className="retail-modal-footer">
+                            <button type="button" className="btn-outline" onClick={() => setOrderDetail(null)}>Close</button>
+                        </div>
+                    </div>
+                </div>
+            )}
 
             {receiving && (
                 <div className="modal-backdrop" role="presentation" onClick={(event) => { if (event.target === event.currentTarget) setReceiving(null); }}>

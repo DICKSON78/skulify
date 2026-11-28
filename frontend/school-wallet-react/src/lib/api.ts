@@ -465,6 +465,63 @@ export const retailApi = {
         target.focus();
         target.print();
     },
+    downloadReceipt: async (id: string): Promise<void> => {
+        const accessToken = tokenStore.access();
+        const response = await fetch(
+            `${BASE}/retail/sales/${encodeURIComponent(id)}/receipt/download`,
+            {
+                cache: 'no-store',
+                headers: {
+                    ...tenantHeader(),
+                    ...(accessToken ? { Authorization: `Bearer ${accessToken}` } : {}),
+                },
+            },
+        );
+        if (!response.ok) {
+            throw await parseError(response);
+        }
+        const blob = await response.blob();
+        const disposition = response.headers.get('Content-Disposition') ?? '';
+        const rawFilename = disposition.match(/filename="([^"]+)"/)?.[1] ?? 'receipt.html';
+        const filename = rawFilename.replace(
+            /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/gi,
+            'receipt',
+        );
+        const url = URL.createObjectURL(blob);
+        const anchor = document.createElement('a');
+        anchor.href = url;
+        anchor.download = filename;
+        document.body.appendChild(anchor);
+        anchor.click();
+        anchor.remove();
+        window.setTimeout(() => URL.revokeObjectURL(url), 30_000);
+    },
+    previewReceipt: async (id: string): Promise<void> => {
+        const accessToken = tokenStore.access();
+        const response = await fetch(
+            `${BASE}/retail/sales/${encodeURIComponent(id)}/receipt/print`,
+            {
+                cache: 'no-store',
+                headers: {
+                    ...tenantHeader(),
+                    ...(accessToken ? { Authorization: `Bearer ${accessToken}` } : {}),
+                },
+            },
+        );
+        if (!response.ok) {
+            throw await parseError(response);
+        }
+        const blob = await response.blob();
+        const url = URL.createObjectURL(blob);
+        const anchor = document.createElement('a');
+        anchor.href = url;
+        anchor.target = '_blank';
+        anchor.rel = 'noopener';
+        document.body.appendChild(anchor);
+        anchor.click();
+        anchor.remove();
+        window.setTimeout(() => URL.revokeObjectURL(url), 30_000);
+    },
     returnSale: <T = RetailRow>(id: string, key: string, body: Record<string, unknown>) =>
         request<T>(`/retail/sales/${encodeURIComponent(id)}/return`, retailWrite(body, key)),
 

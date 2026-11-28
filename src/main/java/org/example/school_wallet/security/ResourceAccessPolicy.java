@@ -54,6 +54,10 @@ public class ResourceAccessPolicy {
     private static final Set<String> CLASS_MANAGEMENT = Set.of(
             "students", "classes", "attendance", "grades", "timetable", "teacher-assignments");
 
+    /** Staff roles allowed to create and confirm Pocket Money cash requests. */
+    private static final Set<Role> CASH_REQUEST_STAFF = EnumSet.of(
+            Role.CASHIER, Role.STORE_KEEPER, Role.ACCOUNTANT, Role.REGISTRAR, Role.HR_MANAGER);
+
     /** Records guardians may see. Row scope limits these to their own child. */
     private static final Set<String> GUARDIAN_READ = Set.of(
             "students", "attendance", "grades", "fees", "timetable",
@@ -92,6 +96,10 @@ public class ResourceAccessPolicy {
 
         if (isAdmin(user)) {
             return adminCan(user, resource, action);
+        }
+
+        if ("cash-requests".equals(resource) && isCashRequestStaff(user)) {
+            return action != Action.DELETE;
         }
 
         if (user.roles().contains(Role.ACCOUNTANT)) {
@@ -242,6 +250,10 @@ public class ResourceAccessPolicy {
     public boolean isOperationsStaff(AuthenticatedUser user) {
         return user.roles().stream().anyMatch(role -> EnumSet.of(
                 Role.LIBRARIAN, Role.STORE_KEEPER, Role.CASHIER).contains(role));
+    }
+
+    public boolean isCashRequestStaff(AuthenticatedUser user) {
+        return user.roles().stream().anyMatch(CASH_REQUEST_STAFF::contains);
     }
 
     /** Parent and student accounts only ever see their own linked records. */
