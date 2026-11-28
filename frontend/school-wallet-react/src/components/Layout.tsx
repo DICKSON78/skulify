@@ -4,12 +4,11 @@ import { useAuth } from '../auth/AuthContext';
 import Icon from './Icon';
 
 type NavItem = { path: string; label: string; icon: string };
-type NavGroup = { label: string; icon: string; items: NavItem[] };
+type NavGroup = { label: string; items: NavItem[] };
 
 const navGroups: NavGroup[] = [
     {
         label: 'Overview',
-        icon: 'SquaresFour',
         items: [
             { path: '/dashboard', label: 'Dashboard', icon: 'SquaresFour' },
             { path: '/parent-portal', label: 'Parent Portal', icon: 'UsersThree' },
@@ -17,7 +16,6 @@ const navGroups: NavGroup[] = [
     },
     {
         label: 'People',
-        icon: 'UsersThree',
         items: [
             { path: '/students', label: 'Students', icon: 'GraduationCap' },
             { path: '/teachers', label: 'Teachers & Staff', icon: 'ChalkboardTeacher' },
@@ -25,7 +23,6 @@ const navGroups: NavGroup[] = [
     },
     {
         label: 'Academics',
-        icon: 'Books',
         items: [
             { path: '/classes', label: 'Classes', icon: 'Buildings' },
             { path: '/terms', label: 'Terms', icon: 'Calendar' },
@@ -49,7 +46,6 @@ const navGroups: NavGroup[] = [
     },
     {
         label: 'Finance',
-        icon: 'Wallet',
         items: [
             { path: '/fees', label: 'Fee Records', icon: 'Wallet' },
             { path: '/fee-categories', label: 'Fee Categories', icon: 'Stack' },
@@ -64,7 +60,6 @@ const navGroups: NavGroup[] = [
     },
     {
         label: 'Library & Lab',
-        icon: 'BookOpenText',
         items: [
             { path: '/library-desk', label: 'Library Desk', icon: 'BookOpenText' },
             { path: '/books', label: 'Books', icon: 'Books' },
@@ -76,7 +71,6 @@ const navGroups: NavGroup[] = [
     },
     {
         label: 'Store & Inventory',
-        icon: 'Basket',
         items: [
             { path: '/store-pos', label: 'POS Checkout', icon: 'Scan' },
             { path: '/store-items', label: 'Store Items', icon: 'Basket' },
@@ -88,7 +82,6 @@ const navGroups: NavGroup[] = [
     },
     {
         label: 'Operations',
-        icon: 'FlowArrow',
         items: [
             { path: '/operations-hub', label: 'Operations Hub', icon: 'FlowArrow' },
             { path: '/departments', label: 'Departments', icon: 'Buildings' },
@@ -101,18 +94,17 @@ const navGroups: NavGroup[] = [
     },
     {
         label: 'Insights',
-        icon: 'ChartBar',
         items: [{ path: '/reports', label: 'Reports', icon: 'ChartBar' }],
     },
     {
         label: 'System',
-        icon: 'GearSix',
         items: [{ path: '/settings', label: 'Settings', icon: 'GearSix' }],
     },
 ];
 
 export default function Layout({ children }: { children: ReactNode }) {
     const [sidebarOpen, setSidebarOpen] = useState(false);
+    const [collapsedGroups, setCollapsedGroups] = useState<Record<number, boolean>>({});
     const [userMenuOpen, setUserMenuOpen] = useState(false);
     const [notificationsOpen, setNotificationsOpen] = useState(false);
     const [now, setNow] = useState(new Date());
@@ -146,10 +138,14 @@ export default function Layout({ children }: { children: ReactNode }) {
     const isActive = (path: string) =>
         location.pathname === path || location.pathname.startsWith(path + '/');
 
-    const activeGroup = navGroups.find((group) =>
-        group.items.some((item) => isActive(item.path))
-    );
-    const moduleTabs = activeGroup?.items.filter((item) => can(item.path)) ?? [];
+    // Keep the group of the current page open (same behaviour as the MTAI admin portal).
+    useEffect(() => {
+        navGroups.forEach((group, index) => {
+            if (group.items.some((item) => isActive(item.path))) {
+                setCollapsedGroups((prev) => ({ ...prev, [index]: false }));
+            }
+        });
+    }, [location.pathname]);
 
     // Close floating panels on navigation so they never cover the new page.
     useEffect(() => {
@@ -157,7 +153,7 @@ export default function Layout({ children }: { children: ReactNode }) {
         setNotificationsOpen(false);
     }, [location.pathname]);
 
-    // Keep the active group link in view after navigation or opening the mobile menu.
+    // Keep the active link in view after navigation, group expansion, or opening the mobile menu.
     // If it is already visible we do nothing, so the sidebar never jumps unnecessarily.
     useEffect(() => {
         const frame = requestAnimationFrame(() => {
@@ -180,7 +176,10 @@ export default function Layout({ children }: { children: ReactNode }) {
             });
         });
         return () => cancelAnimationFrame(frame);
-    }, [location.pathname, sidebarOpen]);
+    }, [location.pathname, collapsedGroups, sidebarOpen]);
+
+    const toggleGroup = (index: number) =>
+        setCollapsedGroups((prev) => ({ ...prev, [index]: !prev[index] }));
 
     const currentLabel =
         navGroups.flatMap((group) => group.items).find((item) => isActive(item.path))?.label ||
@@ -213,29 +212,64 @@ export default function Layout({ children }: { children: ReactNode }) {
 
             <nav className="sidebar-nav sidebar-scroll">
                 <div className="space-y-0.5">
-                    {navGroups.map((group) => {
+                    {navGroups.map((group, groupIndex) => {
                         const visibleItems = group.items.filter((item) => can(item.path));
                         if (visibleItems.length === 0) {
                             return null;
                         }
-                        const active = group.items.some((item) => isActive(item.path));
+                        const collapsed = collapsedGroups[groupIndex];
                         return (
-                            <Link
-                                key={group.label}
-                                to={visibleItems[0].path}
-                                data-active={active ? 'true' : undefined}
-                                onClick={() => mobile && setSidebarOpen(false)}
-                                className="sidebar-item sidebar-group-link"
-                            >
-                                <Icon name={group.icon} size={20} className="shrink-0" />
-                                <span>{group.label}</span>
-                            </Link>
+                            <div key={group.label}>
+                                <button
+                                    onClick={() => toggleGroup(groupIndex)}
+                                    className="sidebar-group-label"
+                                >
+                                    <span>{group.label}</span>
+                                    <Icon
+                                        name="CaretRight"
+                                        size={10}
+                                        className={`transition-transform duration-200 ${collapsed ? '' : 'rotate-90'}`}
+                                    />
+                                </button>
+                                <div
+                                    className={`space-y-0.5 overflow-hidden transition-all duration-200 ${
+                                        collapsed ? 'max-h-0 opacity-0' : 'max-h-[500px] opacity-100'
+                                    }`}
+                                >
+                                    {visibleItems.map((item) => {
+                                        const active = isActive(item.path);
+                                        return (
+                                            <Link
+                                                key={item.path}
+                                                to={item.path}
+                                                data-active={active ? 'true' : undefined}
+                                                onClick={() => mobile && setSidebarOpen(false)}
+                                                className="sidebar-item"
+                                            >
+                                                <Icon name={item.icon} size={20} className="shrink-0" />
+                                                <span>{item.label}</span>
+                                            </Link>
+                                        );
+                                    })}
+                                </div>
+                            </div>
                         );
                     })}
                 </div>
             </nav>
 
             <div className="sidebar-footer">
+                {can('/settings') && (
+                    <Link
+                        to="/settings"
+                        data-active={isActive('/settings') ? 'true' : undefined}
+                        onClick={() => mobile && setSidebarOpen(false)}
+                        className="sidebar-item"
+                    >
+                        <Icon name="GearSix" size={20} className="shrink-0" />
+                        <span>Settings</span>
+                    </Link>
+                )}
                 {hasRole('SUPER_ADMIN') && (
                     <label className="sidebar-school-switcher md:hidden" title="Active school">
                         <Icon name="Buildings" size={16} />
@@ -420,31 +454,6 @@ export default function Layout({ children }: { children: ReactNode }) {
                 </header>
 
                 <main className="content-area content-sheet">
-                    {activeGroup && moduleTabs.length > 0 && (
-                        <div className="module-tabs-wrap">
-                            <nav className="module-tabs" aria-label={`${activeGroup.label} modules`}>
-                                <span className="module-tabs-label">
-                                    <Icon name={activeGroup.icon} size={15} />
-                                    {activeGroup.label}
-                                </span>
-                                {moduleTabs.map((item) => {
-                                    const tabActive = isActive(item.path);
-                                    return (
-                                        <Link
-                                            key={item.path}
-                                            to={item.path}
-                                            data-active={tabActive ? 'true' : undefined}
-                                            aria-current={tabActive ? 'page' : undefined}
-                                            className="module-tab"
-                                        >
-                                            <Icon name={item.icon} size={15} className="module-tab-icon" />
-                                            <span>{item.label}</span>
-                                        </Link>
-                                    );
-                                })}
-                            </nav>
-                        </div>
-                    )}
                     {children}
                 </main>
             </div>
